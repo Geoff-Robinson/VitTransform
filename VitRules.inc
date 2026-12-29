@@ -15,9 +15,9 @@
 vr:maxName            EQUATE(50)
 vr:maxType            EQUATE(255)                                                     ! a TYPESET member is a Clarion type name, so it gets the tokenizer's own identifier width, not the rule language's 50
 vr:nfCharName         EQUATE(1)                                                       ! NOTE(charname(mv)) - print <line feed> rather than '<10>'
-vr:version            EQUATE('2.0.1')                                                 ! the release, as every report prints it. THREE PARTS, and it must match the git tag on GitHub exactly - a release that calls
+vr:version            EQUATE('3.0.0')                                                 ! the release, as every report prints it. THREE PARTS, and it must match the git tag on GitHub exactly - a release that calls
                                                                                       !   itself one thing in its reports and another on its download page gives a bug reporter two names for the same build
-vr:buildNo            EQUATE(360)                                                     ! this engine's build number, compared against a rule file's NEEDBUILD line. KEEP IT MOVING WITH THE RELEASE:
+vr:buildNo            EQUATE(361)                                                     ! this engine's build number, compared against a rule file's NEEDBUILD line. KEEP IT MOVING WITH THE RELEASE:
                                                                                       !   a build number that stands still while the engine changes makes NEEDBUILD refuse rule files this engine could
                                                                                       !   in fact run, and it does that SILENTLY - only a rule file asking for a build in the gap ever notices.
 vr:maxMsg             EQUATE(512)
@@ -53,6 +53,7 @@ vr:gfNone             EQUATE(0)
 !   literal's real bytes - see VitRewrite.TrimrLit.)
 vr:gfFold             EQUATE(2)
 vr:gfLen              EQUATE(3)                                                       ! len(mv) - guard only: logical char count of a bound literal ('<13>' = 1); RHS is a bare integer
+vr:gfSame             EQUATE(4)                                                       ! mv = mv2, mv <> mv2 - guard only: the texts two names of the rule matched are compared; the value is the second name
 
 ! guard class tests
 vr:ctConst            EQUATE(1)
@@ -84,6 +85,12 @@ vr:ctPlain            EQUATE(16)                                                
 vr:ctMarksSafe        EQUATE(17)                                                      ! marksSafe(mv) - the binding is safe to treat without its base64 and encoding marks: under --ignoremarks any binding, else as isPlain(mv). For a respelling whose only difference from the original is those marks
 vr:ctNoConcat         EQUATE(18)                                                      ! noConcat(mv) - the binding has no & outside brackets: & binds looser than + and -, so a binding holding one regroups wherever it lands next to them
 vr:ctWhole            EQUATE(19)                                                      ! isWhole(mv) - every operand of the binding is a whole number: integer literals, names declared with a whole-number type, + - * % and brackets. A LONG parameter truncates a sum's fraction once, so a rule that splits the sum needs it
+vr:ctOwnObject        EQUATE(20)                                                      ! isOwnObject(mv) - the binding is one name that holds an object of its own: declared in column 1 as the object itself, not a reference, a parameter, ANY, a field, EXTERNAL, OVER or DIM. Two such names that differ are two objects
+vr:ctNotRef           EQUATE(23)                                                      ! isNotRef(mv) - the first argument of the binding is not ONE name, element or slice of one that may point at text held elsewhere: a reference, ANY, a parameter by address, or a name the run cannot place. append() takes such a name by address and reads it after freeing its own buffer
+vr:ctNoOwn            EQUATE(24)                                                      ! noOwnCall(mv) - the binding calls no method of an object another name of the rule matched, which may change that object before the rewritten call reads it
+vr:ctNotUstring       EQUATE(22)                                                      ! isNotUstring(mv) - the first argument of the binding is not ONE term that may be a USTRING: declared so, of a type the run cannot see, ANY, or toUstring(), which hands one back. setValue() with one argument takes a USTRING variable as UTF-16 bytes and marks the object so
+vr:ctNoLater          EQUATE(25)                                                      ! noLaterCall(mv) - no call after the binding, in the same expression, may change the object it names
+vr:ctNotBuffer        EQUATE(21)                                                      ! isNotBuffer(mv) - the first argument of the binding is not ONE term that is the text a StringTheory holds: x.valuePtr, x.value or x.getValuePtr(), sliced or in brackets. prepend() and append() take such a term by address and move or replace that text before they read it
 vr:ctBoolExpr         EQUATE(8)                                                       ! isBoolExpr(mv) - the binding HAS a depth-0 logical operator, so it is a LOGICAL expression and its value is 1 or 0. The exact
                                                                                       !   complement of isSimple, and both are SpanHasBoolOp: isSimple asks "is the comparator still the root", this asks "is the root
                                                                                       !   a logical operator". WHERE has no negation, so the complement has to be its own name rather than `not isSimple(mv)`.
@@ -250,9 +257,10 @@ groups                 &GroupQType                                              
 styles                 &StyleQType                                                    ! STYLE lines (rule-file styles + loaded profiles)
 tk                     &VitTokenize                                                   ! fragment tokenizer (same tokenizer as source side)
 workQ                  &RulePartQType                                                 ! transient - current pattern/replacement queue
-curGroup               LONG                                                           ! S1 parse state: open GROUP row (0 = none) - ParseRuleLine/ParseBuiltinLine tag rules with it
+curGroup               LONG                                                           ! parse state: open GROUP row (0 = none) - ParseRuleLine/ParseBuiltinLine tag rules with it
 lastUsed               STRING(vr:maxName)                                             ! LASTUSED marker from a profile stylefile ('' = none) - for VitStyle
 appliedStyle           STRING(vr:maxName)                                             ! style name the last Resolve() applied ('' = file defaults)
+ungroupedOff           BYTE                                                           ! the style in force begins with -*: the rules and built-ins in no group are off, as is every group it does not name
 wantThorough           BYTE                                                           ! the rule file carried a bare THOROUGH directive - it needs include expansion to do its job (typed
                                                                                       !   receivers whose classes live in .inc files). ASKS for it; the command line still decides:
                                                                                       !   --nothorough beats it, --thorough/--root= would have turned it on
@@ -286,6 +294,7 @@ _List                  Procedure(StringTheory pOut),virtual                     
 
 ErrorCount             Procedure(),LONG,virtual
 WarnCount              Procedure(),LONG,virtual
+Quoted                Procedure(StringTheory pSt),STRING,virtual
 AddIssue               Procedure(LONG pLine, BYTE pSev, STRING pMsg),virtual
 BracketsBalance        Procedure(StringTheory pSt),BYTE                               ! 1 = every ( and [ outside quotes is closed, in order
 IsStVersion            Procedure(STRING pTxt),BYTE                                    ! 1 = written as StringTheory:Version writes it: a digit, a point, two digits
@@ -306,10 +315,12 @@ CloseGroup             Procedure(LONG pLineNo),virtual                          
 ExpandReverse          Procedure(LONG pGrpRow, LONG pLineNo),virtual                  ! generate reversed copies of the source group's rules into pGrpRow
 FreeRuleRow            Procedure(),virtual                                            ! dispose the CURRENT rules buffer's heap parts + delete the row
 NormalizeParts         Procedure(StringTheory pOut),virtual                           ! canonical text of self.workQ (metavars by name, keywords uppered, literals verbatim)
+NormalizePair          Procedure(StringTheory pOut, BYTE pRepFirst),virtual           ! canonical text of the current rule, both parts, metavars by number and kind - for the inverse-pair lint
 FindGroup              Procedure(STRING pName),LONG,virtual                           ! groups row (caseless), 0 = none
 FindStyle              Procedure(STRING pName),LONG,virtual                           ! styles row (caseless, LAST match so a profile overrides a same-named shipped style), 0 = none
 SettingsFor            Procedure(STRING pName),STRING,virtual                         ! the SETTINGS body for a style name, blank if none
 GroupActive            Procedure(LONG pGroupRow),LONG,virtual                         ! 1 = a rule with this groupId runs (row 0 = ungrouped = always)
+GroupInPhase           Procedure(LONG pGroupRow),LONG,virtual                         ! 1 = this pass is the phase of the group: the deferred pass for a FINAL one, the fixpoint for the rest
 Resolve                Procedure(STRING pStyle, STRING pGroups, STRING pNoGroups),LONG,PROC,virtual ! THE resolver - defaults -> DEFAULTSTYLE -> style -> overrides -> NEEDST ('' = not given); returns NEW errors
 ApplyPick              Procedure(STRING pName, LONG pLine, STRING pSrc),virtual       ! select one group by name (choice member deselects its siblings); unknown -> WARN + ignored
 ApplyUnpick            Procedure(STRING pName, LONG pLine, STRING pSrc),virtual       ! deselect one group by name; unknown -> WARN + ignored
@@ -328,6 +339,7 @@ TakesOperand           Procedure(STRING pWord),LONG,virtual                     
 QuoteCount             Procedure(StringTheory pSt),LONG,virtual                       ! quote-byte count; callers test PARITY (odd = a quote is unterminated - doubled '' counts 2, so the test is escape-blind)
 TabsOutsideQuotes      Procedure(StringTheory pSt),virtual                            ! a tab outside quotes becomes a space; a tab inside a literal is part of it and is kept
 MatchingParen          Procedure(StringTheory pSt, LONG pOpenPos),LONG,virtual        ! pos of matching ')' resp. quotes
+FillsCheck             Procedure(*STRING pV, LONG pLineNo),virtual                    ! AutoCheck's FILLS(...): each entry Name(n, n) or Class.Method(n), n 1 to 99 - else an error
 IsLabelToken           Procedure(STRING pTok),LONG,virtual
 IsLabelChar            Procedure(STRING pCh),LONG,virtual                             ! single-CHAR class test (letters/digits/_/:) - IsLabelToken on one char rejects digits, which made digits word boundaries
 OneCharDiff            Procedure(STRING pA, STRING pB),LONG,virtual                   ! true if strings differ by <=1 edit

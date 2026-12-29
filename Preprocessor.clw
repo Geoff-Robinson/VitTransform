@@ -38,10 +38,13 @@ dbg StringTheory ! trace-only local, not used for any real parsing
     'and a region left open at EOF is reported instead of silently swallowing the rest of the file')
   self.RedDirs         &= NEW RedDirQueue
   self.Seen            &= NEW StringTheory
+  self.OnceSeen        &= NEW StringTheory
   self.DepthErrReported &= NEW StringTheory
   self.ErrText         &= NEW StringTheory
   self.PPDefines       &= NEW StringTheory ! the equates OMIT/COMPILE conditions test
   self.SeedDefines     &= NEW StringTheory ! the project flags PPDefines is reset to per file
+  self.ocU             &= NEW StringTheory ! CheckOmitCompile's upper-cased copy of a line
+  self.eqU             &= NEW StringTheory ! TrackEquate's upper-cased copy of a line
 
 ! ---------------------------------------------------------------------------
 preprocessor.Destruct PROCEDURE()
@@ -50,10 +53,13 @@ preprocessor.Destruct PROCEDURE()
     free(self.RedDirs) ; DISPOSE(self.RedDirs)
   end
   if not self.Seen &= null then DISPOSE(self.Seen).
+  if not self.OnceSeen &= null then DISPOSE(self.OnceSeen).
   if not self.DepthErrReported &= null then DISPOSE(self.DepthErrReported).
   if not self.ErrText &= null then DISPOSE(self.ErrText).
   if not self.PPDefines &= null then DISPOSE(self.PPDefines).
   if not self.SeedDefines &= null then DISPOSE(self.SeedDefines).
+  if not self.ocU &= null then DISPOSE(self.ocU).
+  if not self.eqU &= null then DISPOSE(self.eqU).
 
 ! ---------------------------------------------------------------------------
 ! Init - record the main file's directory (the '.' anchor), set macro values,
@@ -62,6 +68,7 @@ preprocessor.Destruct PROCEDURE()
 preprocessor.Init PROCEDURE(STRING pMainFilePath, string pRedFilePath, string pRootDir, string pConfig, <STRING pDefines>)
 st StringTheory
   code
+  self.MainMap &= NULL
   self.MainFile = self.BaseName(pMainFilePath)
   self.ProjDir  = self.DirName(pMainFilePath)
   if ~self.ProjDir then self.ProjDir = '.'.
@@ -95,6 +102,7 @@ st StringTheory
 ! A PROJECT redirection file carries no version in its own name and chains to the
 ! release file; when the name it was given says nothing, the version comes from the
 ! highest any file in that chain implies, so the flags still answer correctly.
+! _CWVER_ is the version as one number, 11000 for Clarion110.red.
 ! _WIDTH32_ is 1 from Clarion 6 on, which builds 32-bit only. The other config-dependent flags
 ! (_Unicode_, _ABCDllMode_ ...) are not version-ordered and are not inferred; name them on
 ! --define= when a build sets them. A name given on --define= answers before any flag seeded
@@ -106,32 +114,46 @@ nm     STRING(160),AUTO
 ver    LONG,AUTO
 maj    LONG,AUTO
 i      LONG,AUTO
+p      LONG,AUTO
+vl     STRING(160),AUTO
 relSt  StringTheory
 dc     StringTheory
   code
   self.SeedDefines._dataEnd = 0
   ! --- the --define= names FIRST, each NAME (=> 1) or NAME=value. A flag is looked up by its first
   !     entry, so a name given here answers before any flag seeded below: --define=_WIDTH32_=0
-  !     turns the seeded one off ---
+  !     turns the seeded one off. ON is 1 and OFF is 0, as the compiler reads them, and NAME=>value,
+  !     as a project file writes it, is NAME=value ---
   if pDefines
     dc.setValue(pDefines)
+    dc.replaceByte(59, 44)                                      ! a project file puts a ';' between two flags, not a comma
     dc.split(',')
     loop i = 1 to dc.records()
       nm = upper(left(dc.getLine(i)))
       if ~nm then cycle.
-      if relSt.findByte(61, 1,, nm)            ! '='
-        self.SeedDefines.append('|' & clip(nm))
+      p = relSt.findByte(61,,, nm)                              ! '='
+      if p > 1
+        vl = ''
+        if p < size(nm) then vl = left(nm[p + 1 : size(nm)]).
+        if vl[1] = '>' then vl = left(sub(vl, 2, size(vl) - 1)).
+        case vl
+        of 'ON'
+          vl = '1'
+        of 'OFF' orof 'TRUE'                                    ! measured: a project define NAME=>true is off
+          vl = '0'
+        end
+        self.SeedDefines.append('|' & clip(nm[1 : p - 1]) & '=' & clip(vl))
       else
         self.SeedDefines.append('|' & clip(nm) & '=1')
       end
     end
   end
   ! --- version from the .red basename: the digit run just before '.RED' ---
-  ver = self.RedVersion(pRedFilePath)          ! a PROJECT redirection file carries no version in its own name, and
-  if ~ver then ver = self.RedVer.              !   chaining to the release file is the shape the shipped ones use -
-                                               !   take the version from the chain rather than seed nothing at all,
-                                               !   which leaves every version-guarded region answering the wrong way
-  maj = ver / 10                               ! 110 -> 11, 60 -> 6, 55 -> 5 (a REAL stored in a LONG truncates)
+  ver = self.RedVersion(pRedFilePath)                           ! a PROJECT redirection file carries no version in its own name, and
+  if ~ver then ver = self.RedVer.                               !   chaining to the release file is the shape the shipped ones use -
+                                                                !   take the version from the chain rather than seed nothing at all,
+                                                                !   which leaves every version-guarded region answering the wrong way
+  maj = ver / 10                                                ! 110 -> 11, 60 -> 6, 55 -> 5 (a REAL stored in a LONG truncates)
   ! --- the release build-numbers, cumulative: a token <= ver gets its flag ---
   relSt.setValue('50 55 60 61 62 63 70 71 72 73 80 90 91 100 110 111 120 130')
   relSt.split(' ')
@@ -142,21 +164,52 @@ dc     StringTheory
     self.SeedDefines.append('|_C' & clip(tok) & '_=1')
     self.SeedDefines.append('|_VER_C' & clip(tok) & '=1')
   end
-  loop i = 5 to maj                             ! the short major spelling, _C11_ and the like
+  loop i = 5 to maj                                             ! the short major spelling, _C11_ and the like
     self.SeedDefines.append('|_C' & i & '_=1')
   end
+  if ver then self.SeedDefines.append('|_CWVER_=' & ver * 100). ! the version as one number: 11000 for Clarion 11
   ! Clarion 6 on builds 32-bit only
   if ver >= 60 then self.SeedDefines.append('|_WIDTH32_=1').
 ! ---------------------------------------------------------------------------
+! DefineWords - the --define= flags whose value is a word: no number, ON, OFF or FALSE.
+! TRUE is 0, as in the compiler; any other word is read as the name of an equate, and is 0 when
+! there is none. The caller can say so. The answer is the flags as they were written, a comma between two, or blank.
+! ---------------------------------------------------------------------------
+preprocessor.DefineWords PROCEDURE(STRING pDefines)
+dc     StringTheory
+bad    StringTheory
+vl     STRING(160),AUTO
+i      LONG,AUTO
+p      LONG,AUTO
+  code
+  if ~pDefines then return ''.
+  dc.setValue(pDefines)
+  dc.replaceByte(59, 44)      ! a ';' separates as a comma does
+  dc.split(',')
+  loop i = 1 to dc.records()
+    vl = left(dc.getLine(i))
+    p = dc.findByte(61,,, vl) ! '='
+    if p < 2 or p = size(vl) then cycle.
+    vl = upper(left(vl[p + 1 : size(vl)]))
+    if vl[1] = '>' then vl = left(sub(vl, 2, size(vl) - 1)).
+    if (vl[1] < 'A' or vl[1] > 'Z') and vl[1] <> '_' then cycle.
+    if inlist(vl, 'ON', 'OFF', 'FALSE') then cycle.
+    bad.append(choose(~bad._DataEnd, '', ', ') & clip(left(dc.getLine(i))))
+  end
+  if ~bad._DataEnd then return ''.
+  return bad.getValue()
+
+! ---------------------------------------------------------------------------
 ! LoadedEmpty - did LoadFile fail only because the file holds nothing? An empty include or
-! redirection file is empty, not unreadable (ruled 30 Oct 2026). StringTheory 3.90 sets
+! redirection file is empty, not unreadable. StringTheory 3.90 sets
 ! winErrorCode to 0 for a file of zero bytes and to the Windows error when it cannot open one -
-! but to 0 as well when the name is blank or the file is not there, so EXISTS tells those apart.
+! but to 0 as well when the name is blank or the file is not there, so EXISTS tells those apart, and
+! when the file is too large for the memory there is, so its size is asked too.
 ! 1 = it is there and empty, and pSt is left empty too.
 ! ---------------------------------------------------------------------------
 preprocessor.LoadedEmpty PROCEDURE(StringTheory pSt, STRING pPath)
   code
-  if pSt.winErrorCode or ~exists(clip(pPath)) then return 0.
+  if pSt.winErrorCode or ~exists(clip(pPath)) or pSt.fileSize(clip(pPath)) > 0 then return 0.
   pSt.free()
   return 1
 
@@ -164,6 +217,9 @@ preprocessor.LoadedEmpty PROCEDURE(StringTheory pSt, STRING pPath)
 ! RedVersion - the Clarion version a redirection file NAME implies: the run of
 ! digits immediately before '.RED' in its base name. 'Clarion110.red' gives 110
 ! and 'MyApp.red' gives 0, because there is nothing in that name to read.
+! Only a release file's own name says a version - Clarion, then the digits: the
+! digits that end 'MyApp2.red' or 'Build2024.red' are part of a project's name,
+! so those give 0 as well and the version comes from the file they chain to.
 ! A SINGLE digit is a whole version, as it is in a Clarion folder's name:
 ! 'Clarion9.red' is Clarion 9, so it gives 90, the number the release flags are
 ! counted in. Read as 9 it would be below every release, and set no flag at all.
@@ -178,14 +234,16 @@ relSt  StringTheory
   base = upper(self.BaseName(pRedFilePath))
   p2 = relSt.findChars('.RED', 1,, base)
   if ~p2 then p2 = len(clip(base)) + 1.
-  p2 -= 1                                      ! last char before '.RED'
+  p2 -= 1                                               ! last char before '.RED'
   p1 = p2
   loop while p1 >= 1 and base[p1] >= '0' and base[p1] <= '9'
     p1 -= 1
   end
   p1 += 1
+  if p1 <> 8 or base[1 : 7] <> 'CLARION' then return 0. ! the digits must be all that follows the word Clarion
+  if p2 - p1 > 2 then return 0.                         ! a year or a date, Clarion2024.red, is no version
   ver = 0
-  if p1 <= p2 then ver = base[p1 : p2].        ! 'CLARION110' -> 110
+  if p1 <= p2 then ver = base[p1 : p2].                 ! 'CLARION110' -> 110
   if p1 = p2 then ver *= 10.
   return ver
 
@@ -196,7 +254,7 @@ relSt  StringTheory
 ! %macros%, trailing '|' stop, quoted paths, and nested {include redfile}
 ! (priority: earlier lines win).
 ! ---------------------------------------------------------------------------
-preprocessor.LoadRed PROCEDURE(StringTheory pRedPath, long pDepth)
+preprocessor.LoadRed PROCEDURE(StringTheory pRedPath, long pDepth, <*STRING pSection>)
 red         StringTheory
 ln          StringTheory
 i           long,auto
@@ -222,7 +280,8 @@ cfg         string(32),auto
   red.Split('<10>',,,,st:clip,st:left)
   red.removeLines()                                                                     ! strip blank lines
   cfg = upper(left(self.Config))                                                        ! the one configuration section THIS build owns
-!  loc:section = ''                                          ! pre-section region behaves like Common
+  if ~omitted(pSection) then loc:section = pSection.                                    ! lines before the first heading belong to the section
+                                                                                        !   that includes this file; in the first file, to Common
   loop i = 1 to red.records()
     ln.SetValue(red.getLine(i))
     if ln.startsWith('--') then cycle.                                                  ! comment line
@@ -245,7 +304,7 @@ cfg         string(32),auto
               ln.setValue(self.JoinPath(clip(self.RedDir), clip(rawRed)),st:Clip)       ! reading is tried FIRST, so
             end                                                                         !   nothing that resolves today moves anywhere
           end                                                                           !   - this is only where it found nothing
-          self.LoadRed(ln, pDepth + 1)
+          self.LoadRed(ln, pDepth + 1, loc:section)
           do SetRedDir                                                                  ! back to THIS file's directory for its remaining lines
         end
       end
@@ -282,6 +341,7 @@ cfg         string(32),auto
       add(self.RedDirs)
     end
   end
+  if ~omitted(pSection) then pSection = loc:section.                                    ! its last heading stays in force in the file that includes it
 
 ! ---- %REDDIR% is the directory of the .RED being read - set on entry, and set again after a nested
 !      include has been read. Made ABSOLUTE: NormalizeDir joins a relative directory to ProjDir, and
@@ -459,6 +519,7 @@ preprocessor.Process PROCEDURE(*StringTheory pMainSource, *StringTheory pExpande
   self.Out._dataEnd = 0
   free(self.LineMap)
   self.Seen._dataEnd      = 0
+  self.OnceSeen._dataEnd  = 0
   self.DepthErrReported._dataEnd = 0
   self.ErrText._dataEnd   = self.ErrBase
   ! Rewind to what Init recorded rather than to nothing. A redirection file that
@@ -469,9 +530,22 @@ preprocessor.Process PROCEDURE(*StringTheory pMainSource, *StringTheory pExpande
   ! call: PPDefines carried one file's equates into every later file's
   ! OMIT/COMPILE conditions. (OMIT/COMPILE region state needs no reset here -
   ! it is a LOCAL stack in ProcessText, so it cannot outlive its file.)
+  self.ItzOn = 0
   if not self.PPDefines &= null then self.PPDefines.setValue(self.SeedDefines). ! seeded project flags (_Cnn_ + --define=), rebuilt each file
   self.ProcessText(pMainSource, clip(self.MainFile), 0)
   return self.ErrText.Count('<13,10>')
+
+! ---------------------------------------------------------------------------
+! LineAt - the line of its file that line pLine of the text being walked is. The
+! two are the same, but for a main text that was changed before it came here
+! (MainMap); an INCLUDEd file, pDepth 1 or more, is always read as it is.
+! ---------------------------------------------------------------------------
+preprocessor.LineAt PROCEDURE(LONG pLine, LONG pDepth)
+  code
+  if pDepth or self.MainMap &= NULL then return pLine.
+  get(self.MainMap, pLine)
+  if errorcode() then return pLine.
+  return self.MainMap.OrigLine
 
 ! ---------------------------------------------------------------------------
 ! ProcessText - the recursive workhorse. Walks the source line by line, emits
@@ -492,9 +566,15 @@ Term        &string        !   file's regions die with its call frame - the call
 Sup         byte           !   IS the region stack, and an unterminated region in an
           END              !   include cannot leak into the file that included it
 rgTerm    StringTheory     ! CheckOmitCompile out-params
+sdRem     StringTheory     ! SemiDirective: what follows a ';' on the line,
+sdTerm    StringTheory     !   and a terminator CheckOmitCompile hands back, which is not used
+jdRow     StringTheory     ! JoinDirective: the next row of a directive carried on with a bar
+jdFrom    long,auto        !   and the first row of an INCLUDE it joined, 0 = none joined
 rgSup     byte
 rgAft     long
 rgEnd     byte
+rgK       long,auto        ! the outermost open block whose terminator the line holds, 0 = none
+rgF       long,auto
 fileName  string(512)
 secName   string(256)
 onceFlag  byte
@@ -523,12 +603,19 @@ secOfs    long,auto        ! section start line in the included file
                                                                                      !   COMPILE or SECTION is still that directive, and
                                                                                      !   every test below is fed from this one line
     ! Conditional compilation (LangRef pp.63-69).
-    ! Inside an active region every line is checked for the INNERMOST region's
-    ! terminator string (it commonly sits inside a comment, e.g. '!***' closing
-    ! a COMPILE('***',UnitTests) block); the terminator line itself is always
-    ! consumed. Suppressed-region lines are dropped, and a directive inside a
+    ! Inside an active region every line is checked for a region's terminator
+    ! string (it commonly sits inside a comment, e.g. '!***' closing a
+    ! COMPILE('***',UnitTests) block); the terminator line is the LAST LINE OF
+    ! ITS BLOCK - the compiler compiles code written in front of the terminator
+    ! exactly when it compiles the block - so it is dropped with a suppressed
+    ! region and read like any other line of a pass-through one.
+    ! Suppressed-region lines are dropped, and a directive inside a
     ! SUPPRESSED region is inert - the LangRef allows nesting only "if parsing
-    ! is continuing", so the first terminator ends a suppressed region.
+    ! is continuing" - so only that region's own terminator is looked for, and
+    ! the first line holding it ends the region (measured: another region's
+    ! terminator there ends nothing). While every open region is passed through,
+    ! the line is checked for the terminator of each of them, and the outermost
+    ! one it holds ends with every region inside it (measured).
     ! Pass-through-region lines flow on to normal processing, WHICH INCLUDES
     ! the directive check below: parsing is continuing there, so an inner
     ! OMIT/COMPILE opens a NESTED region (the LangRef's own worked example -
@@ -549,14 +636,27 @@ secOfs    long,auto        ! section start line in the included file
       ! read: a terminator that ends or starts with a blank ('** ', ' END') is in the line only
       ! before the trim, and searched for after it the block would never close.
       work.setValueFromLine(i)
-      if work.findChars(rgq:Term) > 0
-        dispose(rgq:Term)
-        delete(RegionQ)
+      if rgq:Sup                                                                     ! a block that is left out: only its own terminator is looked for
+        if work.findChars(rgq:Term) > 0
+          dispose(rgq:Term)
+          delete(RegionQ)                                                            !   and its last line goes with it
+        end
         cycle
       end
-      if rgq:Sup then cycle.
+      rgK = 0
+      loop rgF = 1 to records(RegionQ)                                               ! every open block is compiled: the outermost terminator on the line
+        get(RegionQ, rgF)
+        if work.findChars(rgq:Term) > 0 then rgK = rgF ; break.
+      end
+      loop while rgK and records(RegionQ) >= rgK                                     !   ends that block and every one inside it; its last line is read below, as code
+        get(RegionQ, records(RegionQ))
+        dispose(rgq:Term)
+        delete(RegionQ)
+      end
     end
-    do SemiDirective
+    if tl.findByte(59) then do SemiDirective.                                        ! no ';' on the line: nothing can follow one  ! <semi-colon>
+    jdFrom = 0
+    if tl.findByte(124) then do JoinDirective.                                       ! a directive carried on with a bar: one line  ! '|'
     if self.CheckOmitCompile(tl, rgTerm, rgSup, rgAft)
       do OwnLineEnd
       if rgEnd then cycle.
@@ -570,7 +670,7 @@ secOfs    long,auto        ! section start line in the included file
     self.TrackEquate(tl)
     !if ~t1._dataEnd or tl.valuePtr[1] = '!' or tl.valuePtr[1] = '|' then cycle. ! blank or comment or continuation
     if tl._dataEnd < 7 or upper(tl.valuePtr[1 : 7]) <> 'INCLUDE'
-      self.EmitLine(work.getLine(i), pFileLabel, i + pLineOfs)
+      self.EmitLine(work.getLine(i), pFileLabel, self.LineAt(i + pLineOfs, pDepth))
       cycle
     end
     incOk = self.ParseDirective(tl, fileName, secName, onceFlag)
@@ -581,31 +681,33 @@ secOfs    long,auto        ! section start line in the included file
       ! short a whole header and the run reports itself clean. ParseDirective answers 2 for
       ! exactly that shape and 0 for a line that was never the directive (a label beginning
       ! with the same letters), so nothing is said about ordinary code.
+      if jdFrom then i = jdFrom.                                                     ! rows joined for nothing: each goes out as it was written
       if incOk = 2
         self.ErrText.Append('INCLUDE not understood: ' & clip(work.getLine(i)) &     |
-                            ' (' & clip(pFileLabel) & ' line ' & (i + pLineOfs) & ')<13,10>')
+                            ' (' & clip(pFileLabel) & ' line ' & self.LineAt(i + pLineOfs, pDepth) & ')<13,10>')
       end
-      self.EmitLine(work.getLine(i), pFileLabel, i + pLineOfs)
+      self.EmitLine(work.getLine(i), pFileLabel, self.LineAt(i + pLineOfs, pDepth))
       cycle
     end
     ! ---- it is an INCLUDE directive ----
     resolved = self.ResolveFile(fileName, myDir)
     if ~resolved
       self.ErrText.Append('INCLUDE not found: ' & clip(fileName) &                   |
-                          ' (' & clip(pFileLabel) & ' line ' & (i + pLineOfs) & ')<13,10>') ! + pLineOfs: i is section-relative, the neighbours include it
-      self.EmitLine('! #error INCLUDE not found: ' & clip(fileName), pFileLabel, i + pLineOfs)
+                          ' (' & clip(pFileLabel) & ' line ' & self.LineAt(i + pLineOfs, pDepth) & ')<13,10>') ! + pLineOfs: i is section-relative, the neighbours include it
+      self.EmitLine('! #error INCLUDE not found: ' & clip(fileName), pFileLabel, self.LineAt(i + pLineOfs, pDepth))
       cycle
     end
     keyStr = self.SeenKey(resolved)
     ! ONCE is FILENAME-wide, exactly as the LangRef states: "ONCE is applied on
     ! the entire filename, so subsequent uses of INCLUDE(filename, section) will
-    ! be ignored." So the key is the resolved path ALONE - a ,ONCE include is
+    ! be ignored." So the key is the file's name ALONE - a ,ONCE include is
     ! skipped when the file was already included in ANY form, sectioned or
     ! whole. Keyed per section, a second section of an already-included file
     ! would splice again under ONCE, and declarations the real compiler never
     ! sees twice would reach the type registry twice. ONCE stays an attribute
     ! of THIS directive: a plain re-INCLUDE splices again.
-    if onceFlag AND self.Seen.FindChars(CLIP(keyStr))
+    ! The name is the one the INCLUDE spells, case aside: x.inc and .\x.inc are read once each.
+    if onceFlag and self.OnceSeen.findChars('|' & lower(clip(fileName)) & '|')
       cycle
     end
     if pDepth + 1 > PP:MaxDepth
@@ -619,14 +721,14 @@ secOfs    long,auto        ! section start line in the included file
       if not self.DepthErrReported.FindChars(CLIP(keyStr))
         self.ErrText.Append('INCLUDE nested too deep (>' & PP:MaxDepth & '): ' &     |
                             clip(fileName) & '<13,10>')
-        self.EmitLine('! #error INCLUDE nested too deep: ' & clip(fileName), pFileLabel, i + pLineOfs)
+        self.EmitLine('! #error INCLUDE nested too deep: ' & clip(fileName), pFileLabel, self.LineAt(i + pLineOfs, pDepth))
         self.DepthErrReported.Append(CLIP(keyStr))
       end
       cycle
     end
     if ~body.LoadFile(clip(resolved)) and ~self.LoadedEmpty(body, resolved)
       self.ErrText.Append('INCLUDE unreadable: ' & clip(resolved) & '<13,10>')
-      self.EmitLine('! #error INCLUDE unreadable: ' & clip(fileName), pFileLabel, i + pLineOfs)
+      self.EmitLine('! #error INCLUDE unreadable: ' & clip(fileName), pFileLabel, self.LineAt(i + pLineOfs, pDepth))
       cycle
     end
     secOfs = 0
@@ -634,14 +736,15 @@ secOfs    long,auto        ! section start line in the included file
       self.ExtractSection(body, secName, chosen, secOfs)                             ! named section only
       if ~secOfs                                                                     ! say so: a typo'd section otherwise includes NOTHING, silently
         self.ErrText.Append('SECTION not found: ' & clip(secName) & ' in ' & clip(resolved) & |
-                            ' (' & clip(pFileLabel) & ' line ' & i + pLineOfs & ')<13,10>')
-        self.EmitLine('! #error SECTION not found: ' & clip(secName), pFileLabel, i + pLineOfs)
+                            ' (' & clip(pFileLabel) & ' line ' & self.LineAt(i + pLineOfs, pDepth) & ')<13,10>')
+        self.EmitLine('! #error SECTION not found: ' & clip(secName), pFileLabel, self.LineAt(i + pLineOfs, pDepth))
         cycle
       end
     else
       self.StripSections(body, chosen)                                               ! whole file, SECTION lines blanked (line count preserved for the map)
     end
     self.Seen.Append(CLIP(keyStr))
+    self.OnceSeen.append('|' & lower(clip(fileName)) & '|')
     ! OMIT/COMPILE region state is per FILE, not global:
     ! an INCLUDE spliced inside an active pass-through region must not run
     ! against the OUTER region's terminator. RegionQ is a LOCAL, so the
@@ -672,10 +775,55 @@ secOfs    long,auto        ! section start line in the included file
 !      compiler does not end the block on a terminator spelled inside it. The line is searched
 !      as written, so a terminator that ends in a blank is found as it is on the lines below. A
 !      directive whose ')' is not on its line is not searched ----
+! ---- A DIRECTIVE WRITTEN OVER ROWS. When the brackets of an OMIT or COMPILE do not close on its line
+!      and a '|' outside a literal carries it on, the rows are joined into tl, one blank for the bar
+!      and what follows it, and i moves to the last of them: the compiler reads the condition on the
+!      next row (measured), so CheckOmitCompile is handed the whole directive. An INCLUDE is joined
+!      the same way, and after its ')' too, as its ONCE may be on the next row (measured). Any other
+!      line is left exactly as it is ----
+JoinDirective routine
+  data
+jdU   string(8),auto
+jdK   long,auto
+jdQ   byte,auto
+jdD   long,auto
+jdBar long,auto
+jdInc byte,auto
+jdPar byte,auto
+  code
+  loop
+    jdU = upper(tl.sub(1, 8))
+    jdInc = choose(jdU[1 : 7] = 'INCLUDE' and inlist(jdU[8], '(', ' ', '<9>'))
+    jdPar = 0
+    if ~jdInc and ~(jdU[1 : 4] = 'OMIT' and inlist(jdU[5], '(', ' ', '<9>')) and ~(jdU[1 : 7] = 'COMPILE' and inlist(jdU[8], '(', ' ', '<9>')) then exit.
+    jdQ = 0 ; jdD = 0 ; jdBar = 0
+    loop jdK = 1 to tl._DataEnd
+      case val(tl.valuePtr[jdK])
+      of 39
+        jdQ = 1 - jdQ
+      of 40
+        if ~jdQ then jdD += 1 ; jdPar = 1.
+      of 41
+        if ~jdQ then jdD -= 1.
+        if ~jdQ and ~jdD and ~jdInc then exit.
+      of 33
+        if ~jdQ then exit.
+      of 124
+        if ~jdQ then jdBar = jdK ; break.
+      end
+    end
+    if jdBar < 2 or ~choose(jdInc = 1, jdPar, jdD) or i >= nLines then exit.
+    if jdInc and ~jdFrom then jdFrom = i.
+    jdRow.SetValue(work.getLine(i + 1))
+    jdRow.Trim(' <9>')
+    tl.SetValue(tl.valuePtr[1 : jdBar - 1] & ' ' & jdRow.getValue())
+    i += 1
+  end
+
 OwnLineEnd routine
   data
-olRaw  StringTheory
-olRest StringTheory
+olRaw  StringTheory ! #ok lint-routine-data-built - the routine is not done often enough for this to be worth moving
+olRest StringTheory ! #ok lint-routine-data-built - the routine is not done often enough for this to be worth moving
 olK    long,auto
   code
   rgEnd = 0
@@ -702,28 +850,25 @@ SemiDirective routine
   data
 sdK    long,auto
 sdQ    byte
-sdRaw  StringTheory
-sdRem  StringTheory
-sdTerm StringTheory
 sdSup  byte
 sdFile string(512)
 sdSec  string(256)
 sdOnce byte
   code
   if self.CheckOmitCompile(tl, sdTerm, sdSup) then exit.
-  if tl._dataEnd >= 7 and upper(tl.valuePtr[1 : 7]) = 'INCLUDE' then exit.
-  sdRaw.SetValue(work.getLine(i))
+  if tl._dataEnd >= 7 and upper(tl.valuePtr[1 : 7]) = 'INCLUDE' and self.ParseDirective(tl, sdFile, sdSec, sdOnce) = 1 then exit. ! IncludeCnt += 1 is not one
+  work.setValueFromLine(i)
   ! 39 is a quote - a doubled one toggles twice - 33 a '!', which outside a literal starts the
   ! comment, and 59 the ';'
-  loop sdK = 1 to sdRaw._dataEnd
-    case val(sdRaw.valuePtr[sdK])
+  loop sdK = 1 to work._dataEnd
+    case val(work.valuePtr[sdK])
     of 39
       sdQ = 1 - sdQ
     of 33
       if ~sdQ then break.
     of 59
-      if sdQ or sdK = sdRaw._dataEnd then cycle.
-      sdRem.SetValue(sdRaw.valuePtr[sdK + 1 : sdRaw._dataEnd])
+      if sdQ or sdK = work._dataEnd then cycle.
+      sdRem.SetValue(work.valuePtr[sdK + 1 : work._dataEnd])
       sdRem.Trim(' <9>')
       if sdRem._dataEnd < 4 then cycle.
       if ~self.CheckOmitCompile(sdRem, sdTerm, sdSup)
@@ -731,7 +876,7 @@ sdOnce byte
         if self.ParseDirective(sdRem, sdFile, sdSec, sdOnce) <> 1 then cycle.
       end
       self.TrackEquate(tl)
-      if sdK > 1 then self.EmitLine(sdRaw.valuePtr[1 : sdK - 1], pFileLabel, i + pLineOfs).
+      if sdK > 1 then self.EmitLine(work.valuePtr[1 : sdK - 1], pFileLabel, self.LineAt(i + pLineOfs, pDepth)).
       tl.SetValue(sdRem)
       break
     end
@@ -751,7 +896,7 @@ sdOnce byte
 ! outside a literal comes first.
 ! ---------------------------------------------------------------------------
 preprocessor.CheckOmitCompile PROCEDURE(StringTheory pTrimmed, StringTheory pTerm, *BYTE pSuppress, <*LONG pAfter>)
-u        StringTheory ! the directive upper-cased, for the keyword test only: the terminator and the condition are sliced from pTrimmed in source case
+u        &StringTheory ! the directive upper-cased, for the keyword test only: the terminator and the condition are sliced from pTrimmed in source case
 isOmit   byte,auto
 condVal  byte,AUTO
 p        long,auto
@@ -763,6 +908,13 @@ k        long,auto
 dep      long
 q        byte
   code
+  if ~pTrimmed._DataEnd then return false.
+  case val(pTrimmed.valuePtr[1])                     ! both keywords open with O or C: any other line is passed over before it is copied
+  of 79 orof 111 orof 67 orof 99                     ! O o C c
+  else
+    return false
+  end
+  u &= self.ocU                                      ! made once: this is asked for every line read
   u.setValue(pTrimmed)
   u.upper()
   ! A TAB SEPARATES THE KEYWORD FROM ITS '(' EXACTLY AS A SPACE DOES, and a compare
@@ -782,12 +934,21 @@ q        byte
     p += 1
   end
   if p > u._DataEnd or u.valuePtr[p] <> '(' then return false.
-  p1 = pTrimmed.findByte(39, p)                      ! the opening quote of the terminator
+  p1 = pTrimmed.findByte(39, p)                      ! the opening quote of the terminator  ! <single quote>
   if ~p1 then return false.
-  p2 = pTrimmed.findByte(39, p1 + 1)                 ! its closing quote
+  p2 = p1
+  loop                                               ! its closing quote: one that is not doubled
+    p2 = pTrimmed.findByte(39, p2 + 1)               ! <single quote>
+    if ~p2 or p2 = pTrimmed._DataEnd then break.
+    if pTrimmed.valuePtr[p2 + 1] <> '''' then break.
+    p2 += 1                                          ! '' is one quote of the terminator's text
+  end
   if p2 <= p1 + 1 then return false.
   pTerm.setValue(pTrimmed.valuePtr[p1 + 1 : p2 - 1]) ! the terminator, whole - however long its author made it
-  pc = pTrimmed.findByte(44, p2 + 1)                 ! ','
+  pTerm.replace('''''', '''')                        ! and read as the compiler reads it: '' is one quote
+  pTerm.replace('<<<<', '<<')
+  pTerm.replace('{{{{', '{{')
+  pc = pTrimmed.findByte(44, p2 + 1)                 ! ','  ! <comma>
   pr = pTrimmed.findByte(41, p2 + 1)                 ! ')'
   if pc > 0 and (pr = 0 or pc < pr) and pr > pc + 1
     condVal = self.EvalPPCondition(pTrimmed.valuePtr[pc + 1 : pr - 1])
@@ -814,8 +975,11 @@ q        byte
   return true
 
 ! ---------------------------------------------------------------------------
-! EvalPPCondition - 'NAME' -> defined and non-zero; 'NAME=value' -> equality
-! against the tracked EQUATE registry; undefined names evaluate to 0.
+! EvalPPCondition - 'NAME' -> its value is 1, any other is off; 'NAME op value' -> a comparison
+! against the tracked EQUATE registry; undefined names evaluate to 0. The compiler takes
+! every comparison here: =, <>, ~=, <, >, <=, =<, >= and =>. Two numbers are
+! compared as numbers, in decimal or with H, B or O behind them, or an equate that is a
+! sum of them; anything else is compared as text.
 ! An equate's value can itself be a NAME - UseText EQUATE(False), MyDebug
 ! EQUATE(_DEBUG_) - and the compiler reads that name's value, so the chain is
 ! followed to a value that is not a name. A name with no definition reads 0, as
@@ -825,22 +989,57 @@ q        byte
 ! white space, as a space is.
 ! ---------------------------------------------------------------------------
 preprocessor.EvalPPCondition PROCEDURE(STRING pCond)
-c    StringTheory
-nm   string(64),AUTO
-vl   string(64),AUTO
-defv string(64),AUTO
-p    long,AUTO
-q    long,AUTO
-hop  long,AUTO
-isNm byte,AUTO
+c     StringTheory
+nm    string(64),AUTO
+vl    string(64),AUTO
+defv  string(64),AUTO
+p     long,AUTO
+q     long,AUTO
+hop   long,AUTO
+isNm  byte,AUTO
+known byte
+one   long,AUTO
+op    byte ! 0 none, 1 =, 2 <>, 3 <, 4 >, 5 <=, 6 >=
+oLen  byte,AUTO
+ra    real,AUTO
+rb    real,AUTO
   code
   c.SetValue(upper(pCond))
   c.Trim(' <9>')
   if c._dataEnd < 1 then return true.
-  p = c.findByte(61)                    ! '='
+  p = 0
+  loop q = 1 to c._dataEnd                      ! the first < > = or ~: no name holds one
+    case val(c.valuePtr[q])
+    of 60 orof 61 orof 62 orof 126              ! < = > ~
+      p = q
+      break
+    end
+  end
+  oLen = 1
+  if p
+    case choose(p < c._dataEnd, c.valuePtr[p : p + 1], c.valuePtr[p])
+    of '<<>' orof '~='
+      op = 2 ; oLen = 2
+    of '<<=' orof '=<<'
+      op = 5 ; oLen = 2
+    of '>='  orof '=>'
+      op = 6 ; oLen = 2
+    else
+      case val(c.valuePtr[p])
+      of 61                                     ! '='
+        op = 1
+      of 60                                     ! '<<'
+        op = 3
+      of 62                                     ! '>'
+        op = 4
+      else
+        p = 0                                   ! a lone ~ : not a comparison
+      end
+    end
+  end
   if p > 1
     nm = left(c.sub(1, p - 1))
-    vl = left(c.slice(p + 1))
+    vl = left(c.slice(p + oLen))
   else
     nm = left(c.getValue())
     vl = ''
@@ -851,12 +1050,12 @@ isNm byte,AUTO
   end
   nm = left(nm)
   vl = left(vl)
-  p = instring('|' & clip(nm) & '=', upper(self.PPDefines.getValue()), 1, 1)
+  p = self.PPDefines.findChars('|' & clip(nm) & '=')
   if ~p
     defv = '0'
   else
     p += len(clip(nm)) + 2
-    q = self.PPDefines.findByte(124, p) ! '|'
+    q = self.PPDefines.findByte(124, p)           ! '|'
     if ~q then q = self.PPDefines._dataEnd + 1.
     defv = self.PPDefines.sub(p, q - p)
   end
@@ -866,10 +1065,10 @@ isNm byte,AUTO
     if ~isNm then break.
     nm = defv
     defv = '0'
-    p = instring('|' & clip(nm) & '=', upper(self.PPDefines.getValue()), 1, 1)
+    p = self.PPDefines.findChars('|' & clip(nm) & '=')
     if p
       p += len(clip(nm)) + 2
-      q = self.PPDefines.findByte(124, p)
+      q = self.PPDefines.findByte(124, p)         ! '|'
       if ~q then q = self.PPDefines._dataEnd + 1.
       defv = self.PPDefines.sub(p, q - p)
     elsif nm = 'TRUE'
@@ -879,8 +1078,39 @@ isNm byte,AUTO
   do IsName
   if isNm then defv = '0'.
   if vl
+    known = choose(numeric(clip(left(defv))) and numeric(clip(left(vl))))
+    if known
+      ra = left(defv)
+      rb = left(vl)
+    else                                          ! 10h, or a sum
+      ra = self.ConstValue(defv, known)
+      if known then rb = self.ConstValue(vl, known).
+    end
+    if known
+      execute op
+        return choose(ra = rb)
+        return choose(ra <> rb)
+        return choose(ra < rb)
+        return choose(ra > rb)
+        return choose(ra <= rb)
+        return choose(ra >= rb)
+      end
+    end
+  end
+  if vl and op > 1
+    execute op - 1
+      return choose(left(defv) <> left(vl))
+      return choose(left(defv) < left(vl))
+      return choose(left(defv) > left(vl))
+      return choose(left(defv) <= left(vl))
+      return choose(left(defv) >= left(vl))
+    end
+  end
+  if vl
     return choose(left(defv) = left(vl))
   end
+  one = self.ConstValue(defv, known)
+  if known then return choose(one = 1).           ! measured: a name alone is on when its value is 1, and 2 or -1 is off
   return choose(left(defv) <> '0' AND defv)
 
 ! ---- is defv a NAME - a letter or '_' first, then letters, digits, '_' and ':'? A
@@ -904,20 +1134,38 @@ IsName routine
 ! ---------------------------------------------------------------------------
 ! TrackEquate - record 'Label EQUATE(value)' lines so OMIT/COMPILE conditions
 ! can test them (include-guard idiom: the guard equate is defined INSIDE the
-! guarded region of the first pass). First definition wins.
+! guarded region of the first pass). A name declared again takes its new value
+! from that line on, as the compiler reads it (measured); a name the project gives
+! (--define= or the version flags, the front of the list) keeps its value.
+! In an ITEMIZE an equate with no value takes the one before it plus one, the first of
+! them the seed, or 1 without one, and a name starts with the structure's prefix.
 ! ---------------------------------------------------------------------------
 preprocessor.TrackEquate PROCEDURE(StringTheory pTrimmed)
-u    StringTheory
-nm   string(64),AUTO
-vl   string(64),AUTO
-p    long,AUTO
-q    long,AUTO
+endAfter byte ! the line's own END comes after its equate
+known    byte
+u        &StringTheory
+nm       string(64),AUTO
+vl       string(64),AUTO
+p        long,AUTO
+q        long,AUTO
 ! #Removed as not used: r    long,AUTO
   code
+  if self.ItzOn or pTrimmed.findByte(90) or pTrimmed.findByte(122)   ! a Z or z: the word ITEMIZE may be on the line  ! 'Z'  ! 'z'
+    u &= self.eqU
+    u.SetValue(upper(pTrimmed.getValue()))
+    p = self.ItzOn
+    self.ItemizeLine(u)
+    if p and ~self.ItzOn then self.ItzOn = 1 ; endAfter = 1.         ! a closing '.' behind the last equate: that one is still inside
+  end
+  if pTrimmed.findByte(81) or pTrimmed.findByte(113) then do Track.  ! no Q and no q: the word EQUATE is not on the line  ! 'Q'  ! 'q'
+  if endAfter then self.ItzOn = 0.
+
+Track routine
+  u &= self.eqU
   u.SetValue(upper(pTrimmed.getValue()))
   p = u.findChars(' EQUATE')
   if ~p then p = u.findChars('<9>EQUATE').
-  if p < 2 then return.
+  if p < 2 then exit.
   nm = left(u.sub(1, p - 1))
   ! `Label<9><9>EQUATE(1)`: a search can match at the SECOND tab and leave the first in the name,
   ! where clip() does not reach it - a tab after the label is a separator, so it becomes a space
@@ -925,20 +1173,198 @@ q    long,AUTO
     if nm[q] = '<9>' then nm[q] = ' '.
   end
   nm = left(nm)
-  if instring(' ', clip(nm), 1, 1) > 0 then return.
+  if instring(' ', clip(nm), 1, 1) > 0 then exit.
   ! Prefixed labels (ST:Debug) are LEGAL equates and pervasive in COMPILE/OMIT conditions, so
   ! rejecting a name for holding one drops whole COMPILE regions. Only a LEADING colon is invalid.
-  if nm[1] = ':' then return.
-  q = u.findByte(40, p) ! '('
+  if nm[1] = ':' then exit.
+  q = u.findByte(40, p)                                        ! '('
+  if q
+    if u.findByte(33, p) and u.findByte(33, p) < q then q = 0. ! a '(' in the comment gives no value  ! '!'
+  end
   if ~q
     vl = '1'
+    if self.ItzOn and self.ItzKnown then vl = self.ItzNext ; self.ItzNext += 1.
   else
     ! ')'
-    if u.findByte(41, q) <= q + 1 then return.
-    vl = left(u.sub(q + 1, u.findByte(41, q) - q - 1))
+    if u.findByte(41, q) <= q + 1 then exit.                   ! ')'
+    vl = left(u.sub(q + 1, u.findByte(41, q) - q - 1))         ! ')'
+    if self.ItzOn
+      self.ItzNext = self.ConstValue(vl, known) + 1
+      self.ItzKnown = known
+    end
   end
-  if instring('|' & clip(nm) & '=', upper(self.PPDefines.getValue()), 1, 1) > 0 then return.
-  self.PPDefines.Append('|' & clip(nm) & '=' & clip(vl))
+  if self.ItzOn and self.ItzPre then nm = clip(self.ItzPre) & nm.
+  q = self.PPDefines.findChars('|' & clip(nm) & '=')
+  if ~q
+    self.PPDefines.Append('|' & clip(nm) & '=' & clip(vl))
+  elsif q > self.SeedDefines._DataEnd
+    self.EquateAgain(q, clip(nm) & '=' & clip(vl))
+  end
+
+! ---------------------------------------------------------------------------
+! ItemizeLine - does this line, trimmed and in upper case, open an ITEMIZE or end the one
+! that is open? [label] ITEMIZE[([seed])][,PRE[([prefix])]] opens one; END, or a '.' that
+! ends the line's code, closes it.
+! ---------------------------------------------------------------------------
+preprocessor.ItemizeLine PROCEDURE(StringTheory pUpper)
+ln    StringTheory
+lb    string(64),AUTO
+c     string(1),AUTO
+p     long,AUTO
+q     long,AUTO
+r     long,AUTO
+known byte
+  code
+  ln.SetValue(pUpper)
+  p = ln.findByte(33)                      ! the comment says nothing here  ! '!'
+  if p = 1 then return.
+  if p then ln.SetValue(pUpper.valuePtr[1 : p - 1]).
+  ln.replaceByte(9, 32)                    ! a tab separates as a blank does
+  ln.trim()
+  if ~ln._DataEnd then return.
+  if self.ItzOn
+    if ln.valuePtr[ln._DataEnd] = '.' or ln.getValue() = 'END' or ln.startsWith('END ', true, st:NoClip) or ln.startsWith('END;') then self.ItzOn = 0.
+    return
+  end
+  p = ln.findChars('ITEMIZE')
+  if ~p then return.
+  lb = ''
+  if p > 1
+    if ln.valuePtr[p - 1] <> ' ' then return.
+    lb = ln.valuePtr[1 : p - 1]
+    if instring(' ', clip(lb), 1, 1) or pUpper.findByte(39,,, lb) then return. ! the word is inside a literal, or code  ! <single quote>
+  end
+  q = p + 7
+  loop while q <= ln._DataEnd and ln.valuePtr[q] = ' '
+    q += 1
+  end
+  c = ' '
+  if q <= ln._DataEnd then c = ln.valuePtr[q].
+  if c <> ' ' and c <> '(' and c <> ',' and c <> ';' then return.              ! a longer word
+  self.ItzOn    = 1
+  self.ItzKnown = 1
+  self.ItzNext  = 1
+  self.ItzPre   = ''
+  if c = '('
+    r = ln.matchBrackets('(', ')', q)
+    if ~r then return.
+    if r > q + 1
+      if ln.valuePtr[q + 1 : r - 1]                                            ! ITEMIZE( ) has no seed
+        self.ItzNext  = self.ConstValue(ln.valuePtr[q + 1 : r - 1], known)
+        self.ItzKnown = known
+      end
+    end
+    q = r + 1
+  end
+  loop while q <= ln._DataEnd and (ln.valuePtr[q] = ' ' or ln.valuePtr[q] = ',')
+    q += 1
+  end
+  if ln.sub(q, 3) <> 'PRE' then return.
+  q = ln.findByte(40, q)                   ! '('
+  if q
+    r = ln.findByte(41, q)                 ! ')'
+    if r > q + 1
+      if ln.valuePtr[q + 1 : r - 1] then lb = left(ln.valuePtr[q + 1 : r - 1]).
+    end
+  end
+  if lb then self.ItzPre = clip(lb) & ':'.
+
+! ---------------------------------------------------------------------------
+! ConstValue - the value of an ITEMIZE's seed or of an equate in one: a whole number, in
+! decimal or with H, B or O behind it, an equate declared above, or a sum or difference of
+! them. pKnown is 0 when it is anything else, and the answer is then 0.
+! ---------------------------------------------------------------------------
+preprocessor.ConstValue PROCEDURE(STRING pText, *BYTE pKnown, LONG pDepth=0)
+tx    string(64),AUTO
+tm    string(64)
+n     long,AUTO
+p     long,AUTO
+q     long,AUTO
+k     long,AUTO
+d     long,AUTO
+base  long,AUTO
+sg    long(1)
+tot   long
+v     long,AUTO
+terms long
+known byte
+  code
+  pKnown = 0
+  if pDepth > 32 or ~pText or len(clip(pText)) > size(tx) then return 0.
+  tx = upper(left(pText))
+  n  = len(clip(tx))
+  loop p = 1 to n + 1
+    if p <= n
+      if tx[p] <> '+' and tx[p] <> '-'
+        if tx[p] <> ' ' and tx[p] <> '<9>' then tm = clip(tm) & tx[p].
+        cycle
+      end
+    end
+    if ~tm
+      if p > n or terms then return 0. ! nothing after a sign, or two signs
+    else
+      do TermValue
+      if ~known then return 0.
+      tot += sg * v
+      terms += 1
+      tm = ''
+    end
+    if p <= n then sg = choose(tx[p] = '-', -1, 1).
+  end
+  pKnown = 1
+  return tot
+
+TermValue routine
+  known = 0
+  v = 0
+  if numeric(clip(tm))
+    v = tm
+    known = 1
+    exit
+  end
+  k = len(clip(tm))
+  case val(tm[1])
+  of 48 to 57                         ! '0' to '9'
+    case val(tm[k])
+    of 72                             ! 'H'
+      base = 16
+    of 79                             ! 'O'
+      base = 8
+    of 66                             ! 'B'
+      base = 2
+    else
+      exit
+    end
+    loop q = 1 to k - 1
+      d = instring(tm[q], '0123456789ABCDEF', 1, 1) - 1
+      if d < 0 or d >= base then exit.
+      v = v * base + d
+    end
+    known = 1
+    exit
+  end
+  q = self.PPDefines.findChars('|' & clip(tm) & '=')
+  if ~q then exit.
+  q += k + 2
+  d = self.PPDefines.findByte(124, q) ! '|'
+  if ~d then d = self.PPDefines._dataEnd + 1.
+  if d > q then v = self.ConstValue(self.PPDefines.sub(q, d - q), known, pDepth + 1).
+
+! ---------------------------------------------------------------------------
+! EquateAgain - an EQUATE declared again: from its line on the compiler reads the
+! new value (measured), so the entry at pAt takes it in its place. pEntry is
+! 'NAME=value'. A name the project gives (--define=, the version flags, the
+! front of the list) never comes here: it keeps its value.
+! ---------------------------------------------------------------------------
+preprocessor.EquateAgain PROCEDURE(LONG pAt, STRING pEntry)
+nw   StringTheory
+p    long,AUTO
+  code
+  p = self.PPDefines.findByte(124, pAt + 1) ! '|'
+  if pAt > 1 then nw.SetValue(self.PPDefines.sub(1, pAt - 1)).
+  nw.Append('|' & pEntry)
+  if p then nw.Append(self.PPDefines.slice(p)).
+  self.PPDefines.SetValue(nw)
 
 ! ---------------------------------------------------------------------------
 ! ParseDirective - is pLine an INCLUDE directive? If so fill file/section/once.
@@ -963,14 +1389,14 @@ pq      long,AUTO
   code
   pFile = '' ; pSection = '' ; pOnce = 0
   p1 = ln.findByte(40)                                   ! '(' - and the opening quote: WHICHEVER COMES FIRST
-  pq = ln.findByte(39)                                   !   picks the arm. A '(' can sit in a trailing comment
+  pq = ln.findByte(39)                                   !   picks the arm. A '(' can sit in a trailing comment  ! <single quote>
   if ~p1 or (pq and pq < p1)                             !   or in the name itself, and a whole-line search for
     p1 = pq                                              !   one would send such a line down the bracketed arm
     if ~p1 then return 0.                                !   to fail and go out as text in silence. NO
     gap.SetValue(ln.Sub(8, p1 - 8))                      !   BRACKETS is a spelling real sources use, so it is
     gap.Trim(' <9>')                                     !   read. Whitespace must still separate the keyword
     if gap._DataEnd then return 0.                       !   from the quote: that keeps INCLUDEFILE out of here
-    p2 = ln.findByte(33, p1)                             ! a trailing comment ends the arguments
+    p2 = ln.findByte(33, p1)                             ! a trailing comment ends the arguments  ! '!'
     if p2
       args.SetValue(ln.Slice(p1, p2 - 1))
     else
@@ -980,12 +1406,12 @@ pq      long,AUTO
     ! ONLY THE ONE-ARGUMENT FORM IS READ HERE. A comma means a section name or an option,
     ! and what those look like without brackets is not something to guess at: answering 0
     ! leaves such a line exactly as it is handled today, which is the safe answer.
-    if args.findByte(44) then return 0.                  ! <39>,<39>
+    if args.findByte(44) then return 0.                  ! <39>,<39>  ! <comma>
     args.Split(',', '''', '''', true,st:clip,st:left)    ! quote-aware, strip quotes - as the bracketed arm does
     if ~args.records() then return 0.
     pFile = args.getLine(1)
     if ~pFile then return 0.
-    p3 = ln.findByte(39, 1,, pFile)                      ! the same ampersand rule the bracketed arm applies
+    p3 = ln.findByte(39, 1,, pFile)                      ! the same ampersand rule the bracketed arm applies  ! <single quote>
     if p3 > 1 and instring('&', clip(pFile), 1, p3) then pFile = sub(pFile, 1, p3 - 1).
     return 1
   end
@@ -1004,25 +1430,29 @@ pq      long,AUTO
   ! it - but that needs a quote-aware scan and is a far rarer shape than a program-files
   ! path, so it is left as a known limit.
   p2 = ln.MatchBrackets('(', ')', p1)
-  if ~p2 or                                              |
-     p2 <= p1 + 1                                        ! `INCLUDE()` - nothing to parse; or a '(' inside the
-    return 2                                             !   name that never closes, which leaves MatchBrackets
-  end                                                    !   at 0. Either way it was MEANT to be a directive
+  if ~p2 or                                           |
+     p2 <= p1 + 1                                     ! `INCLUDE()` - nothing to parse; or a '(' inside the
+    return 2                                          !   name that never closes, which leaves MatchBrackets
+  end                                                 !   at 0. Either way it was MEANT to be a directive
   ! ONE SCAN, ONE ANSWER. A second, independent ln.between('(',')') here would find its
   ! right delimiter with a plain search (StringTheory.FindBetweenPosition) - the identical
   ! defect to the one above, and it could disagree with p2. Slice between the brackets
   ! already matched instead.
-  args.SetValue(ln.Slice(p1 + 1, p2 - 1))                ! arg list inside the parens (Slice takes the two positions we already hold, so no length arithmetic)
-  args.Split(',', '''', '''', true,st:clip,st:left)      ! quote-aware, strip quotes; clip+left so ' <39>Sect<39>' unquotes too
+  args.SetValue(ln.Slice(p1 + 1, p2 - 1))             ! arg list inside the parens (Slice takes the two positions we already hold, so no length arithmetic)
+  args.Split(',', '''', '''', true,st:clip,st:left)   ! quote-aware, strip quotes; clip+left so ' <39>Sect<39>' unquotes too
   if ~args.records() then return 2.
   pFile = args.getLine(1)
-  if args.records() > 1 then pSection = args.getLine(2).
+  self.Unquote(pFile)
+  if args.records() > 1
+    pSection = args.getLine(2)
+    self.Unquote(pSection)
+  end
   ! THE PRE-PROCESSOR IGNORES '&' CONCATENATION: INCLUDE('EQUA' & 'TES.CLW') opens EQUA.CLW,
   ! and so must this. Split strips only the OUTER quotes, so a surviving quote with an '&'
   ! after it is where the first literal ended - cut there and the answer matches the
   ! compiler. Without the '&' test a quote is left alone: a doubled '' is one quote INSIDE
   ! the name, and that is a different question from this one.
-  p3 = ln.findByte(39, 1,, pFile)                        ! <single quote>
+  p3 = ln.findByte(39, 1,, pFile)                     ! <single quote>
   if p3 > 1 and instring('&', clip(pFile), 1, p3) then pFile = sub(pFile, 1, p3 - 1).
   ! CHOOSE(expr, val1, val2) treats a positive-integer expr as a 1-based INDEX into the
   ! value list, not a boolean (as Clarion's own docs say). INSTRING()
@@ -1032,12 +1462,38 @@ pq      long,AUTO
   ! converter: use it, or an explicit `expr <> 0`, whenever the condition is not already
   ! guaranteed to be exactly 0 or 1.
   ! bound the ONCE search at a trailing comment '!'
-  if ln.findByte(33, p2 + 1)
-    pOnce = choose(ln.Instring('ONCE', 1, p2 + 1, ln.findByte(33, p2 + 1) - 1, st:nocase))
+  if ln.findByte(33, p2 + 1)                          ! '!'
+    pOnce = choose(ln.Instring('ONCE', 1, p2 + 1, ln.findByte(33, p2 + 1) - 1, st:nocase)) ! '!'
   else
     pOnce = choose(ln.Instring('ONCE', 1, p2 + 1, 0, st:nocase))
   end
   return 1
+
+! ---------------------------------------------------------------------------
+! Unquote - one argument of a directive as the file or section name it gives: the spaces and tabs
+! round it go, and a quote left at its start or its end. INCLUDE('f.inc', 'Sec') and
+! INCLUDE( 'f.inc' ) name what INCLUDE('f.inc','Sec') and INCLUDE('f.inc') do. A quote at the end
+! stays when the name holds another: that one is part of the name, or of an '&' joined on.
+! ---------------------------------------------------------------------------
+preprocessor.Unquote PROCEDURE(*STRING pName)
+n     long,auto
+  code
+  loop while pName and (pName[1] = '<9>' or pName[1] = ' ')
+    pName = sub(pName, 2, size(pName) - 1)
+  end
+  n = len(clip(pName))
+  loop while n and pName[n] = '<9>'
+    pName[n] = ' '
+    n = len(clip(pName))
+  end
+  if n < 2 then return.
+  if pName[1] = ''''
+    pName = sub(pName, 2, n - 1)
+    n -= 1
+    if pName[n] = '''' then pName[n] = ' '.
+  elsif pName[n] = '''' and ~instring('''', sub(pName, 1, n - 1), 1, 1)
+    pName[n] = ' '
+  end
 
 ! ---------------------------------------------------------------------------
 ! ExtractSection - return only the named SECTION's body (from SECTION('name') to
@@ -1058,6 +1514,7 @@ cap   byte
     bw.setValueFromLine(i) ; bw.Trim(' <9>')
     if self.IsSectionLine(bw)                     ! the word SECTION then a '(' - a label merely STARTING
       bw.SetBetween('(',')',,,,,true)             !   'Section' (SectionSize EQUATE(100)) is BODY, and the
+      bw.Trim(' <9>')                             !   (spaces and tabs round the name go first: SECTION( 'name' ))
       bw.unquote('''', '''')                      !   a 7-char prefix test would end the capture there,
       cap = choose(upper(choose(bw._DataEnd < 1, '', bw.valuePtr[1 : bw._DataEnd])) = upper(pSection)) ! silently truncating the section
       if cap and ~pStartLine then pStartLine = i. ! the section body starts at line i+1 of the included file
@@ -1128,8 +1585,31 @@ preprocessor.EmitLine PROCEDURE(STRING pLine, string pFileLabel, long pOrigLine)
 
 ! ---------------------------------------------------------------------------
 preprocessor.SeenKey PROCEDURE(STRING pResolved)
+k  StringTheory
+p  long,auto
+q  long,auto
   code
-  return '|' & lower(clip(pResolved)) & '|'
+  k.setValue(lower(clip(pResolved)))                              ! one file reached by two spellings of its path has one key
+  k.replaceByte(47, 92)                                           ! replace all '/' with '\'
+  loop while k.findChars('\.\')
+    k.replace('\.\', '\')
+  end
+  loop
+    p = k.findChars('\..\')
+    if p < 2 then break.
+    q = p - 1
+    loop while q > 0 and k.valuePtr[q] <> '\'
+      q -= 1
+    end
+    if p - q = 3 and k.valuePtr[q + 1 : p - 1] = '..' then break. ! ..\..\ : nothing to fold
+    if q
+      k.setValue(k.slice(1, q) & k.slice(p + 4, k._DataEnd))
+    else
+      k.setValue(k.slice(p + 4, k._DataEnd))
+    end
+  end
+  return '|' & k.getValue() & '|'
+
 
 ! ---------------------------------------------------------------------------
 preprocessor.HadErrors PROCEDURE()

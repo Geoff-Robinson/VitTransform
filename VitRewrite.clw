@@ -33,6 +33,7 @@ VitRewrite.Construct Procedure()
   self.plan   &= NULL
   self.rl    &= NULL
   self.tk    &= NULL
+  self.genSaid &= new StringTheory
 
 ! ------------------------------------------------------------------------------------
 VitRewrite.Destruct Procedure()
@@ -45,6 +46,7 @@ VitRewrite.Destruct Procedure()
   if not self.cRules &= NULL then free(self.cRules) ; dispose(self.cRules).
   if not self.cMatch &= NULL then free(self.cMatch) ; dispose(self.cMatch).
   if not self.cBind  &= NULL then free(self.cBind)  ; dispose(self.cBind).
+  if not self.genSaid &= NULL then dispose(self.genSaid).
 
 ! ------------------------------------------------------------------------------------
 VitRewrite.Init Procedure(VitRules pRl, VitTokenize pTk)
@@ -59,6 +61,7 @@ VitRewrite.Init Procedure(VitRules pRl, VitTokenize pTk)
   free(self.cRules)    ! the match cache is per file too
   free(self.cMatch)
   free(self.cBind)
+  self.genSaid.free()  ! --generated: the refusals said in this file
   self.cVer = -1
   self.cHits = 0
   self.cMiss = 0
@@ -92,6 +95,7 @@ r  long,auto
 ! ------------------------------------------------------------------------------------
 VitRewrite.ApplyRule Procedure(LONG pRow, StringTheory pLog)
 mx        long,auto
+onPass    long,auto
 svChanges long,auto
 spA       long,auto ! the match's span and the stream's length before ApplyOne - NotePatch's input
 spB       long,auto
@@ -119,18 +123,12 @@ spC       long,auto !   and the change count, to tell an applied match from a sk
   end
   if ~records(self.m.matches) then return.
   svChanges = self.changeCount
+  if self.rl.rules.once then do OnceApply.
   loop mx = records(self.m.matches) to 1 by -1
+    if self.rl.rules.once then break.
     get(self.m.matches, mx)
     if errorcode() then cycle.
-    spA = self.m.matches.sPos ; spB = self.m.matches.ePos ; spN = self.tk.records() ; spC = self.changeCount
-    self.ApplyOne(mx, pLog)
-    if self.changeCount <> spC ! it applied: the span, as the postings patch needs it
-      self.m.NotePatch(spA, spB, spB - spA + 1 + self.tk.records() - spN)
-    end
-    ! ONCE: at most one APPLIED match per file. The matcher stops at its first clean match, but a
-    ! match it skipped for an interior comment before that one is still in the list, and CarryChk
-    ! can carry it - so the first application ends the loop here, or the rule would fire twice.
-    if self.rl.rules.once and self.changeCount <> svChanges then break.
+    do ApplyAt
   end
   if self.changeCount <> svChanges
     if self.rl.rules.once
@@ -143,6 +141,29 @@ spC       long,auto !   and the change count, to tell an applied match from a sk
                                !   per pass, and it flips who wins OVERLAPPING sites, costing byte-parity. Per-firing-rule is the correct freshness contract; make the rebuild cheaper instead.)
     if not self.syms &= NULL
       self.syms.dirty = 1      ! positions shifted - rebuild LAZILY at the next consumer (EnsureFresh); untyped rule stretches skip the rebuild entirely
+    end
+  end
+
+! ---- match mx applied, or refused by ApplyOne, which then changes nothing
+ApplyAt routine
+  spA = self.m.matches.sPos ; spB = self.m.matches.ePos ; spN = self.tk.records() ; spC = self.changeCount
+  self.ApplyOne(mx, pLog)
+  if self.changeCount <> spC ! it applied: the span, as the postings patch needs it
+    self.m.NotePatch(spA, spB, spB - spA + 1 + self.tk.records() - spN)
+  end
+
+! ---- ONCE: one applied match per file. In file order, the first clean match that ApplyOne takes; a
+!      match skipped for a comment inside its span is tried only when no clean one is taken. The
+!      matcher records every match of a ONCE rule, so a first place that is refused (it shares its
+!      line, say) leaves the rule free to change a later one.
+OnceApply routine
+  loop onPass = 1 to 2
+    loop mx = 1 to records(self.m.matches)
+      get(self.m.matches, mx)
+      if errorcode() then break.
+      if choose(~self.m.matches.skipped, 1, 2) <> onPass then cycle.
+      do ApplyAt
+      if self.changeCount <> svChanges then exit.
     end
   end
 
@@ -399,7 +420,7 @@ x      long,auto
         return 0
       end
     else
-      if ~closed
+      if ~closed and self.tk.tokens.type = vt:reservedWord ! a variable may be named Code
         case upper(self.tk.tokens.tok)
         of 'CODE' orof 'ROUTINE'
           return 0
@@ -410,27 +431,50 @@ x      long,auto
   return 0
 
 ! ------------------------------------------------------------------------------------
+! Is the token at pTok on a line the DEBUG mark begins - a '?' alone, first on its line? Such a
+! line runs in debug builds only. The mark belongs to the physical line, so the walk stops at
+! the first token of the line pTok is on. The engine asks the same question of its builtins
+! (VitEngine.DebugLine). A '?' with a TAB after it is a label, not the mark (IsQLabel).
+! ------------------------------------------------------------------------------------
+VitRewrite.OnDebugLine Procedure(LONG pTok)
+k  long,auto
+  code
+  loop k = pTok to 1 by -1
+    get(self.tk.tokens, k)
+    if errorcode() then return 0.
+    if ~self.tk.tokens.firstOnLine then cycle.
+    if self.tk.tokens.tok &= NULL then return 0.
+    if size(self.tk.tokens.tok) = 1 and self.tk.tokens.tok[1] = '?' and ~self.tk.IsQLabel(k) then return 1.
+    return 0
+  end
+  return 0
+
+! ------------------------------------------------------------------------------------
 VitRewrite.ApplyOne Procedure(LONG pMx, StringTheory pLog)
 sPos     long,auto
 ePos     long,auto
 ln       long,auto
 noOp     long
 svML     byte,auto
-overWide long ! WidthChk verdict
-wResult  long ! computed result-line width
+overWide long         ! WidthChk verdict
+wResult  long         ! computed result-line width
 oldSpan  StringTheory
 newTxt   StringTheory
 noteTxt  StringTheory
 lead     StringTheory
 repMid   byte,auto
+insN     long,auto    ! the tokens the replacement became
 oldExact StringTheory
 carried  byte
 outerOk  byte
 outNoOp  byte
-spcOnly  byte ! OuterCarry for an ordinary one-line match: only the spacing is at stake
+spcOnly  byte         ! OuterCarry for an ordinary one-line match: only the spacing is at stake
 oneLine  byte
-lineShr  byte ! LineShareChk verdict: a DELETE or COMMENT whose statement does not have the rest of its line to itself
-execArm  byte ! ExecArmChk verdict: the match is an EXECUTE arm and the rule would change how many statements stand there
+cmI      long,auto    ! the COMMENT path: the last line break in the text in front of the statement, 0 = none
+lineShr  byte         ! LineShareChk verdict: a DELETE or COMMENT whose statement does not have the rest of its line to itself
+execArm  byte         ! ExecArmChk verdict: the match is an EXECUTE arm and the rule would change how many statements stand there
+dbgMix   byte         ! DbgLineChk verdict: the match takes statements from a debug line and from a line that is not one
+genRo    byte         ! GenChk verdict: --generated, and the match stands on a generated line
 ! ---- insTxt is newTxt as spliced in: a `stmt ; stmt` replacement broken into lines (SplitStmts)
 insTxt   StringTheory
   code
@@ -439,12 +483,12 @@ insTxt   StringTheory
   sPos = self.m.matches.sPos
   ePos = self.m.matches.ePos
   self.curMx = pMx
-  ln = self.tk.MapLine(self.m.LineOf(sPos))             ! log lines in SOURCE coordinates for the preview (MapLine is identity in batch); ln is log-only in this proc
+  ln = self.tk.MapLine(self.m.LineOf(sPos))               ! log lines in SOURCE coordinates for the preview (MapLine is identity in batch); ln is log-only in this proc
   self.m.SpanText(sPos, ePos, oldSpan)
 
   if self.m.matches.skipped and choose(self.rl.rules.isDelete or self.rl.rules.isComment) ! a deletion or a comment-out would lose the comment inside
-    self.skipCount += 1                                 !   the span; an ordinary replacement tries CarryChk below
-    pLog.append('rule ' & self.rl.rules.ruleId & ' line ' & ln & ' SKIP interior-comment: ' & oldSpan.getValue() & '<13,10>')
+    self.skipCount += 1                                   !   the span; an ordinary replacement tries CarryChk below
+    self.tk.LogRuleRow(pLog, vt:rowRefused, self.rl.rules.ruleId, ln, ' SKIP interior-comment: ' & oldSpan.getValue())
     return
   end
 
@@ -455,34 +499,58 @@ insTxt   StringTheory
   end
   do ExecArmChk
   if execArm then return.
+  do DbgLineChk
+  if dbgMix then return.
+  if self.tk.roOn                                         ! --generated: a match on a generated line is refused whole
+    do GenChk
+    if genRo then return.
+  end
 
   if self.rl.rules.isDelete
+    noteTxt.free()                                        ! the rule's NOTE, built while the statement is still there: its bindings are read from the stream
+    if not self.rl.rules.noteQ &= NULL
+      if records(self.rl.rules.noteQ) then self.BuildNote(noteTxt).
+    end
     self.m.TokBefore(sPos, lead)
     self.tk.DeleteToks(sPos, ePos)
     if lead._DataEnd
-      self.tk.PrependStrBefore(sPos, lead.getValue())   ! keep indent/preceding trivia; trailing comment already lives on the EOL token
+      self.tk.PrependStrBefore(sPos, lead.getValue())     ! keep indent/preceding trivia; trailing comment already lives on the EOL token
+    end
+    if noteTxt._DataEnd
+      self.tk.InsertStringAtEOL(sPos, noteTxt.getValue()) ! the note goes on the line the statement stood on, after any comment it has
     end
     self.changeCount += 1
-    pLog.append('rule ' & self.rl.rules.ruleId & ' line ' & ln & ' DELETE: ' & oldSpan.getValue() & '<13,10>')
+    self.tk.LogRuleRow(pLog, vt:rowChange, self.rl.rules.ruleId, ln, ' DELETE: ' & oldSpan.getValue())
     return
   end
 
-  if self.rl.rules.isComment                            ! comment-out mode - the statement survives as
-    svML = self.multiLine                               !   ONE comment line at the original indent. Tokens are DELETED and the
-    self.RenderSpan(sPos, ePos, oldExact)               !   text carried as trivia on the survivor token, so nothing can ever
-    self.multiLine = svML                               !   re-match it: fixpoint-safe by construction, and the LINE survives
-    noteTxt.free()                                      !   (line map stays 1:1 - the zebra deletion corner never arises).
-    if not self.rl.rules.noteQ &= NULL                  ! NOTE(...) = the human explanation; bindings resolve BEFORE DeleteToks
+  if self.rl.rules.isComment                              ! comment-out mode - the statement survives as
+    svML = self.multiLine                                 !   ONE comment line at the original indent. Tokens are DELETED and the
+    self.RenderSpan(sPos, ePos, oldExact)                 !   text carried as trivia on the survivor token, so nothing can ever
+    self.multiLine = svML                                 !   re-match it: fixpoint-safe by construction, and the LINE survives
+    noteTxt.free()                                        !   (line map stays 1:1 - no line is taken out).
+    if not self.rl.rules.noteQ &= NULL                    ! NOTE(...) = the human explanation; bindings resolve BEFORE DeleteToks
       if records(self.rl.rules.noteQ)
         self.BuildNote(noteTxt)
       end
     end
     if ~noteTxt._DataEnd then noteTxt.setValue('removed by rule ' & self.rl.rules.ruleId).
     self.m.TokBefore(sPos, lead)
+    ! two statements on two lines: every line of the span is a comment, each at the first one's indent
+    cmI = lead._DataEnd
+    loop while cmI > 0
+      if lead.valuePtr[cmI] = '<10>' then break.
+      cmI -= 1
+    end
+    if cmI < lead._DataEnd
+      oldExact.replace('<10>', '<13,10>' & lead.valuePtr[cmI + 1 : lead._DataEnd] & '! ')
+    else
+      oldExact.replace('<10>', '<13,10>! ')
+    end
     self.tk.DeleteToks(sPos, ePos)
     self.tk.PrependStrBefore(sPos, lead.getValue() & '! ' & oldExact.getValue() & '  ! ' & noteTxt.getValue())
     self.changeCount += 1
-    pLog.append('rule ' & self.rl.rules.ruleId & ' line ' & ln & ' COMMENT: ' & oldSpan.getValue() & '<13,10>')
+    self.tk.LogRuleRow(pLog, vt:rowChange, self.rl.rules.ruleId, ln, ' COMMENT: ' & oldSpan.getValue())
     return
   end
 
@@ -505,7 +573,7 @@ insTxt   StringTheory
       end
       if outNoOp then return.
       self.skipCount += 1
-      pLog.append('rule ' & self.rl.rules.ruleId & ' line ' & ln & ' SKIP interior-comment: ' & oldSpan.getValue() & '<13,10>')
+      self.tk.LogRuleRow(pLog, vt:rowRefused, self.rl.rules.ruleId, ln, ' SKIP interior-comment: ' & oldSpan.getValue())
       return
     end
   else
@@ -528,7 +596,7 @@ insTxt   StringTheory
     self.BuildRep(newTxt)
   end
   if ~newTxt._DataEnd
-    pLog.append('rule ' & self.rl.rules.ruleId & ' line ' & ln & ' ERROR empty replacement built - not applied<13,10>')
+    self.tk.LogRuleRow(pLog, vt:rowRefused, self.rl.rules.ruleId, ln, ' ERROR empty replacement built - not applied')
     return
   end
   do NoOpCheck                                          ! replacement identical to source span: not a change
@@ -551,8 +619,8 @@ insTxt   StringTheory
         self.keepCont  = 0
         self.BuildRep(newTxt)                           ! rebuild FLAT - the keepCont attempt above left newTxt half-formed
         self.widthSkips += 1
-        pLog.append('rule ' & self.rl.rules.ruleId & ' line ' & ln & ' width: flattened to ' & wResult & |
-                    ' chars (limit ' & self.maxWidth & ') - continuations not preservable, line split later<13,10>')
+        self.tk.LogRuleRow(pLog, vt:rowNote, self.rl.rules.ruleId, ln, ' width: flattened to ' & wResult & |
+                    ' chars (limit ' & self.maxWidth & ') - continuations not preservable, line split later')
       else
         self.preserved = 1
       end
@@ -564,7 +632,7 @@ insTxt   StringTheory
     end
   end
 
-  do SplitStmts                                         ! a two-statement replacement goes in as two lines
+  do SplitStmts                                           ! a two-statement replacement goes in as two lines
   self.m.TokBefore(sPos, lead)
   ! COLUMN 1 OR NOT, and the scratch tokenizer has to be told. Parsed as though it began a
   ! line, a replacement starting RETURN, EXIT or ACCEPT comes back typed as a LABEL, and that
@@ -575,9 +643,13 @@ insTxt   StringTheory
   ! What LeadIsCol1 reads is the TRIVIA ALONE: trivia ending at a line feed is column 1, an
   ! indent after the feed is not, and no trivia at all is a maybe the splice settles itself.
   repMid = choose(~self.LeadIsCol1(lead))
-  self.tk.DeleteToks(sPos, ePos)
+  self.tk.DeleteToks(sPos, ePos, 1)
+  insN = records(self.tk.tokens)
   self.tk.InsertString(sPos, insTxt, repMid)
-  self.tk.SetStrBefore(sPos, lead.getValue())           ! original leading trivia wins over any parse artefact
+  insN = records(self.tk.tokens) - insN
+  self.tk.SetStrBefore(sPos, lead.getValue())             ! original leading trivia wins over any parse artefact
+  self.tk.PartWords(sPos + insN)                          ! `if clip(s)then` becomes `if s then`, never `if sthen`
+  self.tk.PartWords(sPos)
   if noteTxt._DataEnd
     ! a note for a line that ends in a '|' continuation belongs AFTER
     ! the bar - Clarion ignores everything past it, so that is where a per-line comment
@@ -587,8 +659,8 @@ insTxt   StringTheory
     self.tk.InsertStringAtEOL(sPos, noteTxt.getValue())
   end
   self.changeCount += 1
-  pLog.append('rule ' & self.rl.rules.ruleId & ' line ' & ln & ': ' & oldSpan.getValue() & ' ==> ' & newTxt.getValue() & |
-              choose(~carried, choose(~self.preserved, choose(~self.multiLine, '', '   (multi-line span collapsed)'), '   (continuations preserved)'), '   (interior comment carried)') & '<13,10>')
+  self.tk.LogRuleRow(pLog, vt:rowChange, self.rl.rules.ruleId, ln, ': ' & oldSpan.getValue() & ' ==> ' & newTxt.getValue() & |
+              choose(~carried, choose(~self.preserved, choose(~self.multiLine, '', '   (multi-line span collapsed)'), '   (continuations preserved)'), '   (interior comment carried)'))
 
 NoOpCheck routine
   ! compare against the EXACT source span (original spacing); identical
@@ -621,6 +693,11 @@ LineShareChk routine
 lsPrv  StringTheory
   code
   lineShr = 0
+  if sPos > 1 and self.m.TokText(sPos - 1) = '?' and self.OnDebugLine(sPos - 1) ! first on a debug line: its mark would be left alone there
+    lineShr = 1
+    do LineShareSay
+    exit
+  end
   if self.rl.rules.isComment
     if ~self.m.TokIsEOL(ePos + 1) then lineShr = 1.
     do LineShareSay
@@ -639,8 +716,8 @@ lsPrv  StringTheory
 !      because a comment inside it had nowhere to go, and the report prints it as comment-skip(s)
 LineShareSay routine
   if ~lineShr then exit.
-  pLog.append('rule ' & self.rl.rules.ruleId & ' line ' & ln & ' SKIP ' & choose(~self.rl.rules.isDelete, 'comment-out', 'delete') & |
-              ' shares its line: ' & oldSpan.getValue() & '<13,10>')
+  self.tk.LogRuleRow(pLog, vt:rowRefused, self.rl.rules.ruleId, ln, ' SKIP ' & choose(~self.rl.rules.isDelete, 'comment-out', 'delete') & |
+              ' shares its line: ' & oldSpan.getValue())
 
 ! ---- An EXECUTE runs ONE of its statements, picked by position, so its arms are counted. A rule
 !      that takes a statement out (DELETE, COMMENT), joins two into one (a ';' inside the pattern)
@@ -677,11 +754,52 @@ eaD  byte
   if ~eaD then exit.
   if ~self.ArmOfExecute(sPos) then exit.
   execArm = 1
-  pLog.append('rule ' & self.rl.rules.ruleId & ' line ' & ln & ' SKIP EXECUTE arm, where each statement is one arm: ' & |
-              oldSpan.getValue() & '<13,10>')
+  self.tk.LogRuleRow(pLog, vt:rowRefused, self.rl.rules.ruleId, ln, ' SKIP EXECUTE arm, where each statement is one arm: ' & |
+              oldSpan.getValue())
 
-! ---- A match whose span holds a comment is not refused outright (the ReplaceToks design, the
-!      cheap half). The replacement is built with the bindings' original trivia kept - a comment's
+! ---- --generated: A GENERATED LINE IS READ-ONLY. The match is refused when any line it stands on
+!      is generated - its own lines, the line of the token after it, whose trivia a trailing comment
+!      is carried into, and so the line a NOTE goes on. One match is one change, so a match whose
+!      lines are all in embeds is made whole, even across two embeds, and one that touches a
+!      generated line is not made at all. ----
+GenChk routine
+  genRo = 0
+  if self.tk.Editable(sPos, ePos + 1) then exit.
+  genRo = 1
+  if self.genSaid.findChars('|' & self.rl.rules.ruleId & ':' & ln & '|') then exit. ! said once a file: the match is refused again on every pass
+  self.genSaid.append('|' & self.rl.rules.ruleId & ':' & ln & '|')
+  self.tk.LogRuleRow(pLog, vt:rowRefused, self.rl.rules.ruleId, ln, ' SKIP generated code, which is read-only: ' & oldSpan.getValue())
+
+! ---- A line that begins with '?' in column 1 runs in debug builds only, every statement on it. A
+!      match that runs over a line end takes statements from two lines, and when one of the lines
+!      has the mark and the other has not, the two do not always run one after the other: a release
+!      build runs only one of them. Joined, moved or taken out together they would change what one
+!      of the builds does, and it still compiles. So such a match is refused and said; the
+!      statements stay as written. Two lines that both have the mark, or neither, are untouched
+!      by this. ----
+DbgLineChk routine
+  data
+dz  long,auto
+dA  long,auto
+  code
+  dbgMix = 0
+  dz = sPos
+  loop while dz < ePos - 1
+    dz += 1
+    if ~self.m.TokIsEOL(dz) or self.m.TokIsEOL(dz - 1) then cycle. ! the line end straight after a statement of the match
+    dA = self.OnDebugLine(dz - 1)
+    loop while dz < ePos and self.m.TokIsEOL(dz + 1)               ! over blank lines, to the line the match goes on with
+      dz += 1
+    end
+    if dz >= ePos then break.
+    if self.OnDebugLine(dz + 1) <> dA then dbgMix = 1 ; break.
+  end
+  if ~dbgMix then exit.
+  self.tk.LogRuleRow(pLog, vt:rowRefused, self.rl.rules.ruleId, ln, ' SKIP debug line, where the statements run in a debug build only: ' & |
+              oldSpan.getValue())
+
+! ---- A match whose span holds a comment is not refused outright. First the cheap way, here:
+!      the replacement is built with the bindings' original trivia kept - a comment's
 !      trivia is `! text`, its line break and the next indent, the same thing the width policy
 !      keeps - and taken only when every comment inside the span comes through EXACTLY ONCE. A
 !      comment on a token the rule itself spells, a binding the replacement drops, or a binding it
@@ -698,7 +816,7 @@ lb  StringTheory
   oneLine = 1
   loop lz = sPos + 1 to ePos
     self.m.TokBefore(lz, lb)
-    if lb.findByte(10) then oneLine = 0 ; break.
+    if lb.findByte(10) then oneLine = 0 ; break. ! <line feed>
   end
 
 CarryChk routine
@@ -707,8 +825,11 @@ cz   long,auto
 cp   long,auto
 ce   long,auto
 c1   long,auto
+cq   long,auto
+cqS  byte,auto    ! 1 = inside a quoted literal, 2 = in a comment, 3 = after code
 bt   StringTheory
 cmt  StringTheory
+wk   StringTheory ! the built text, each comment struck out as it is found
   code
   carried = 0
   self.keepCont  = 1
@@ -716,6 +837,7 @@ cmt  StringTheory
   self.BuildRep(newTxt)
   self.keepCont  = 0
   if self.contEmits <> 1 or ~newTxt._DataEnd then exit.                       ! 0 = the trivia vanished; more than 1 = a binding is repeated
+  wk.setValue(newTxt)
   loop cz = sPos + 1 to ePos
     self.m.TokBefore(cz, bt)
     cp = 1
@@ -729,21 +851,49 @@ cmt  StringTheory
         end
       end
       if cp > bt._DataEnd then break.
-      ce = bt.findByte(13, cp)                                                ! the run ends at the line break, or at the end
+      ce = bt.findByte(13, cp)                                                ! the run ends at the line break, or at the end  ! <carriage return>
       if ~ce then ce = bt._DataEnd + 1.
       cmt.setValue(bt.slice(cp, ce - 1))
       cmt.trim()
       if cmt._DataEnd
-        c1 = newTxt.findChars(cmt.valuePtr[1 : cmt._DataEnd])
-        if ~c1 then exit.                                                     ! that comment is not in the result
-        if newTxt.findChars(cmt.valuePtr[1 : cmt._DataEnd],c1 + 1) then exit. ! ... or is in it twice
+        c1 = 0
+        loop                                                                  ! a place of its own: one that runs to the end of its line,
+          c1 = wk.findChars(cmt.valuePtr[1 : cmt._DataEnd], c1 + 1)           !   so the front of a longer comment is not taken for it
+          if ~c1 then exit.                                                   ! that comment is not in the result, or not once for each time it stands in the span
+          cq = c1 + cmt._DataEnd
+          loop while cq <= wk._DataEnd and (wk.valuePtr[cq] = ' ' or wk.valuePtr[cq] = '<9>')
+            cq += 1
+          end
+          if cq <= wk._DataEnd and wk.valuePtr[cq] <> '<13>' and wk.valuePtr[cq] <> '<10>' then cycle.
+          cq = c1                                                             ! and it is a comment there, or a line of its own: the same text
+          loop while cq > 1 and wk.valuePtr[cq - 1] <> '<10>'                 !   can end a line inside a quoted literal, or as code
+            cq -= 1
+          end
+          cqS = 0
+          loop while cq < c1 and cqS <> 2
+            case val(wk.valuePtr[cq])
+            of 39                                                             ! <single quote>
+              cqS = choose(~(cqS = 1), 1, 3)
+            of 33 orof 124                                                    ! '!' orof '|'
+              if cqS <> 1 then cqS = 2.
+            of 32 orof 9                                                      ! <space> orof <tab>
+            else
+              if ~cqS then cqS = 3.
+            end
+            cq += 1
+          end
+          if ~cqS or cqS = 2 or (cqS = 3 and cmt.valuePtr[1] = '!') then break.
+        end
+        loop cq = c1 to c1 + cmt._DataEnd - 1                                 ! struck out: the next comment alike needs another place
+          wk.valuePtr[cq] = '<1>'
+        end
       end
       cp = ce + 1
     end
   end
   carried = 1
 
-! ---- The ReplaceToks design, the other half: the replacement is tokenized and walked
+! ---- The other way to keep the comments of a match: the replacement is tokenized and walked
 !      against the matched span from BOTH ends. Every token that matches (caselessly) is KEPT with
 !      its trivia - its comment, bar, line break and indent - and only takes the replacement's
 !      spelling, so a case rule still does its work; only the MIDDLE, between the common prefix
@@ -775,6 +925,9 @@ repTk VitTokenize  ! the flat replacement, tokenized
 recA  long,auto    ! the stream's size before the new middle goes in
 ins   long,auto    ! the tokens it became in the stream
 keepL byte,auto    ! the trivia in front of the old middle stays: it is the match's own lead, or more than spaces
+lcP   long,auto    ! the lead's line break,
+lcB   long,auto    !   its bar
+lcC   long,auto    !   and its '!'
   code
   outerOk   = 0
   outNoOp = 0
@@ -863,7 +1016,7 @@ keepL byte,auto    ! the trivia in front of the old middle stays: it is the matc
   if k + newN + 1 <= n then repTk.GetTok(k + newN + 1, sb2, tk2).                !   and after it, in front of the suffix
   self.m.TokBefore(midS, lead)                                                   ! the old middle's first token - or, with no old middle, the token the new one goes in front of
   keepL = choose(k = 0 or (lead._DataEnd and ~lead.isAll('<32,9>')))
-  if midE >= midS then self.tk.DeleteToks(midS, midE).
+  if midE >= midS then self.tk.DeleteToks(midS, midE, 1).
   recA = records(self.tk.tokens)
   if newN > 0 then self.tk.InsertString(midS, mid, choose(k > 0 or ~self.LeadIsCol1(lead))).
   ins = records(self.tk.tokens) - recA
@@ -881,15 +1034,46 @@ keepL byte,auto    ! the trivia in front of the old middle stays: it is the matc
     end
   elsif midE >= midS                                                             ! nothing replaces the old middle
     if keepL
-      if lead._DataEnd then self.tk.PrependStrBefore(midS, lead.getValue()).     ! a comment in that trivia goes in front of what follows
+      bt.free()                                                                  ! the blanks the first kept token has of its own:
+      if m > 0 and lead._DataEnd then self.m.TokBefore(midS, bt).                !   they give way to what led the match
+      if bt._DataEnd and bt.isAll('<32,9>')
+        self.tk.SetStrBefore(midS, lead.getValue())
+      elsif lead._DataEnd
+        ! the match ends its line and nothing takes the place of its tail: a bar in the lead would carry
+        ! the statement on to an empty line, so when the lead holds one line break with a bar in front of
+        ! it only its comment stays, after the kept code, with the blanks that stood before the bar
+        if m = 0 and self.tk.GetTok(midS) = '<10>'
+          lcP = lead.findByte(10)                                                ! <line feed>
+          lcB = lead.findByte(124)                                               ! '|'
+          if lcP and ~lead.findByte(10, lcP + 1) and lcB and lcB < lcP           ! <line feed>
+            lcC = lead.findByte(33, lcB)                                         ! '!'
+            bt.setValue(lead.sub(1, lcB - 1))
+            if ~bt._DataEnd then bt.setValue(' ').
+            if lcC and lcC < lcP then bt.append(lead.sub(lcC, lcP - lcC)).
+            if bt.endsWith('<13>') then bt.setLength(bt._DataEnd - 1).
+            lead.setValue(bt)
+          end
+        end
+        self.tk.PrependStrBefore(midS, lead.getValue())                          ! a comment in that trivia goes in front of what follows
+      elsif m > 0                                                                ! led by nothing: straight after a bracket, where
+        bt.setValue(self.tk.GetTok(midS - 1))                                    !   nothing can run into the kept token, its own
+        if bt._DataEnd = 1 and bt.isAll('([')                                    !   blanks go too - `(0 + n)` is `(n)`. After any
+          self.m.TokBefore(midS, bt)                                             !   other token they stay: `return- - x` with
+          if bt._DataEnd and bt.isAll('<32,9>')                                  !   `- - w ==> w` is not `returnx`
+            self.tk.SetStrBefore(midS, lead.getValue())
+          end
+        end
+      end
     elsif m > 0
       self.m.TokBefore(midS, bt)
       if ~bt._DataEnd or bt.isAll('<32,9>') then self.tk.SetStrBefore(midS, sb.getValue()).
     end
   end
+  self.tk.PartWords(midS + ins)                                                  ! a word on either side of the new middle is not run into it
+  if ins then self.tk.PartWords(midS).
   self.changeCount += 1
-  pLog.append('rule ' & self.rl.rules.ruleId & ' line ' & ln & ': ' & oldSpan.getValue() & ' ==> ' & newTxt.getValue() & |
-              choose(~spcOnly, '   (head and tail kept with their comments: ' & k & ' + ' & m & ' token(s))', '') & '<13,10>')
+  self.tk.LogRuleRow(pLog, vt:rowChange, self.rl.rules.ruleId, ln, ': ' & oldSpan.getValue() & ' ==> ' & newTxt.getValue() & |
+              choose(~spcOnly, '   (head and tail kept with their comments: ' & k & ' + ' & m & ' token(s))', ''))
   outerOk = 1
 
 WidthChk routine
@@ -961,8 +1145,8 @@ wsb    StringTheory
     ! The prefix walk above and the spanW walk below test for the feed in the same way.
     if not self.tk.tokens.strBefore &= NULL
       wsb.setValue(self.tk.tokens.strBefore)
-      wfz = wsb.findByte(13)                      ! CR first: in a CRLF break it is the earlier of the two
-      if ~wfz then wfz = wsb.findByte(10).
+      wfz = wsb.findByte(13)                      ! CR first: in a CRLF break it is the earlier of the two  ! <carriage return>
+      if ~wfz then wfz = wsb.findByte(10).        ! <line feed>
       if wfz                                      ! the line ends inside this trivia
         wResult += wfz - 1
         break
@@ -1019,7 +1203,7 @@ wsb    StringTheory
 !      indented like the line the match starts on, when the MATCH was two statements as well -
 !      an interior ';' in the pattern - or when the match stood alone on its line: one
 !      statement per line is what a person writes, and a pass that looks for a statement of its
-!      own (InlineSingleUse, TrimAtSplit) sees the second one (ruled 14 Sep 2026). A match
+!      own (InlineSingleUse, TrimAtSplit) sees the second one. A match
 !      that shares its line with anything else - a one-line IF around it, a statement after it,
 !      a continuation - keeps its line, and so does a span that ran over several lines or
 !      carried an interior comment. Only a ';' the RULE wrote counts, and bound text never carries
@@ -1030,7 +1214,9 @@ wsb    StringTheory
 !      needs; JoinToks writes CRLF. The log keeps the one-line form. A line that opens with a
 !      column-1 label - `Again  a = 1` - is indented to where its statement begins: as many
 !      spaces as the label is long, then the gap after it. A statement written in column 1
-!      would be a label (ruled 30 Oct 2026). ----
+!      would be a label. A match on a debug line - a `?` alone first on it -
+!      keeps its line: the mark belongs to the physical line, so a second line would not be
+!      marked, and would run in every build. ----
 SplitStmts routine
   data
 ssI    long,auto
@@ -1045,6 +1231,7 @@ ssCmt  StringTheory ! the line's trailing comment, to go before the first break
   insTxt.setValue(newTxt)
   if self.rl.rules.repText &= NULL or self.rl.rules.patQ &= NULL then exit.
   if ~ssSb.findByte(59, 1,, self.rl.rules.repText) then exit. ! <semi-colon>
+  if self.OnDebugLine(sPos) then exit.                        ! a debug line keeps every statement on it
   ssLf = 0                                                    ! the pattern has an interior ';' - the match was two statements
   loop ssTk = 1 to records(self.rl.rules.patQ) - 1
     get(self.rl.rules.patQ, ssTk)
@@ -1195,6 +1382,7 @@ cmpB     StringTheory
       orof 'len'  orof 'val'                                 |
       orof 'chr'
         op = j + 1
+        if i > 1 and pText[i - 1] = '.' then op = n + 1.     ! after a dot the word is a method of that name, not the helper
         loop while op <= n and pText[op] = ' '
           op += 1
         end
@@ -1250,6 +1438,7 @@ cmpB     StringTheory
         end
       end
       mvx = self.rl.FindMetaVar(word.getValue())
+      if mvx then do OwnMv.                                  ! a metavar here only when this rule's own replacement was loaded with it
       if mvx
         self.BindText(mvx, bt)
         pOut.append(bt)
@@ -1341,6 +1530,22 @@ FoldCompare routine
   cmpB.removeByte(32)  ! remove all <space>
   if ~cmpA.equals(cmpB, st:clip) then folded = true.
 
+! ---- is the metavar one of THIS rule's? The rule's replacement was read into tokens when its line
+!      was loaded, and a word that was a metavar then has a row there. A name declared after that -
+!      in a rule file loaded on top of this one - is a plain word to this rule, and is written as
+!      spelled. Clears mvx when the rule has no such row. ----
+OwnMv routine
+  data
+ox  long,auto
+  code
+  if self.rl.rules.repQ &= NULL then mvx = 0 ; exit.
+  loop ox = 1 to records(self.rl.rules.repQ)
+    get(self.rl.rules.repQ, ox)
+    if errorcode() then break.
+    if self.rl.rules.repQ.mvx = mvx then exit.
+  end
+  mvx = 0
+
 ! ------------------------------------------------------------------------------------
 VitRewrite.BindText Procedure(LONG pMvx, StringTheory pOut)
 b  long,auto
@@ -1425,6 +1630,8 @@ rep   long,auto
         j += 1
       end
       if j > n - 1 then return -1. ! unclosed group
+      if j = i + 1 then return -1. ! `<>` is text, not a code
+      if ~self.m.LitCodesOk(pLit[i + 1 : j - 1]) then return -1.
       cnt += grpN
       i = j + 1
     of 123                         ! '{{'

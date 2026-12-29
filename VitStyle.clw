@@ -42,10 +42,17 @@
   INCLUDE('VitMatch.inc'),ONCE
   INCLUDE('VitRewrite.inc'),ONCE
   INCLUDE('VitTimer.inc'),ONCE
-  INCLUDE('VitEngine.inc'),ONCE
+  INCLUDE('VitEngine2.inc'),ONCE
+  INCLUDE('VitSci.inc'),ONCE                                                           ! the Before pane as an editor: the Scintilla control
+  INCLUDE('CWSYNCHM.INC'),ONCE                                                         ! the lock on the boxes the viewer's messages wait in
+  INCLUDE('VitRegex.inc'),ONCE                                                         ! the Regex tick of the editor's find row
 
   MAP
+    CmdArg(LONG pN),STRING                                                             ! word pN of the command line, blank when there is none
     LoadEverything()
+    ChgApply()                                                                         ! Apply this change: the change picked in the Changes list written into the editor
+    ChgApplyShow()                                                                     ! the Apply this button shown while the editor is up and the Changes list is in its place
+    ChgApplyPlace()                                                                    ! the Apply this button at the left of the Changes list's row of buttons
     RefreshProfiles()                                                                  ! drop+reload profile styles from profFn
     HarvestDocs()                                                                      ! comment block above each GROUP line -> docsQ
     HarvestDocsFile(STRING pFn)                                                        ! one rule file's blocks - the shipped file, then the user file
@@ -63,15 +70,29 @@
     ApplyStyleSettings()                                                               ! those defaults, then the applied style's SETTINGS body
     KeepStyleAlign()                                                                   ! what that style gives, kept in StyAl
     AlignSwitches(StringTheory pOut, StringTheory pNo)                                 ! the switches for every setting in force that the style does not give
+    SpinRoom(LONG pFeq, LONG pV)                                                       ! a number box of that window made to hold a value past its range
     CurrentMembers(),STRING                                                            ! FULL-spelling member list of the resolved state
     ExeDir(),STRING
     RefreshPreview()                                                                   ! run eng.TransformText on the source buffer under the current selection
     BuildPreviewLists(StringTheory pSrc, StringTheory pOut, StringTheory pLog)         ! split + diff + change list
+    HideLayout(StringTheory pB, StringTheory pA)                                       ! Hide layout changes: the marks of the lines only spaced or broken another way go
+    LaySame(StringTheory pB, LONG pB1, LONG pB2, StringTheory pA, LONG pA1, LONG pA2),BYTE ! 1 = these lines of the two texts say the same, layout apart
+    LayFlat(StringTheory pT, LONG pFrom, LONG pTo, StringTheory pCode, StringTheory pCmt) ! lines without their layout: the code, and the text of the comments
+    LayWord(STRING pC),BYTE                                                            ! 1 = a character of a name or a number
     ResizeControls()                                                                   ! reflow the preview + lists to the current window size
+    FileNoBytes(STRING pFn),BYTE                                                       ! 1 = the file is there and holds 0 bytes: LoadFile's false that is not a failure
+    SaveReplacing(StringTheory pSt, STRING pFn),BYTE                                   ! 1 = saved through pFn.tmp: a write that fails leaves pFn as it was
     LoadSourceFile(<string pFn>)                                                       ! open a .clw/.inc as the preview source (in-file fidelity)
     PasteSnippet()                                                                     ! paste a snippet as the preview source (ASSUME fidelity)
     SetDemo()                                                                          ! built-in demo source
     GotoChange()                                                                       ! scroll both panes to the highlighted change
+    GotoName(BYTE pOpen)                                                               ! scroll both panes to the line of the highlighted name
+    JumpToLine(LONG pLn)                                                               ! scroll both panes to source line pLn
+    BuildNames()                                                                       ! fill the Names list from the cross-reference, as the search narrows it
+    NamesMode()                                                                        ! show the Names list, or the Changes list, in their shared place
+    SciCopies()                                                                        ! Ctrl+K in the editor: where the statements of the lines selected appear again
+    BuildCopies()                                                                      ! fill the Copies list for the lines cpFrom to cpTo
+    GotoCopy()                                                                         ! the editor to the highlighted row of the Copies list
     SyncPanes(BYTE pWhich)                                                             ! 1 = before selected -> scroll after; 2 = after selected -> scroll before
     SortChanges()                                                                      ! (re)sort the change list by rule# or line# per sortMode
     OverrideLists(StringTheory pGrps, StringTheory pNogr)                              ! OvrQ -> csv pick/unpick lists (shared by ApplyOverrides + the workbench test)
@@ -85,16 +106,124 @@
     WbSave(),LONG                                                                      ! lint gate + write userFn; 1 = saved (refresh happens post-close)
     WbAfterSave()                                                                      ! AFTER close(WbW): full reload + force group on + profile offer - main-window
                                                                                        !   controls must never be touched while the modal child is open
+    SciSetup()                                                                         ! the editor: lexer, colours, names a click goes from
+    SciShow()                                                                          ! the source just loaded, into the editor
+    SciTyped()                                                                         ! typing paused: the text becomes the preview's source
+    SciCaret()                                                                         ! the caret moved: the After pane follows
+    SciGoto(LONG pLn)                                                                  ! the caret to a source line
+    SciDecls()                                                                         ! the cross-reference as rows a Ctrl+click looks up
+    SciRows(StringTheory pX)                                                           ! a cross-reference as rows a click looks up, in this thread's SciDeclQ
+    SciStyle(VitSciControl pS)                                                         ! the colours, the font and the clickable names of an editor control
+    SciName(VitSciControl pS),BYTE                                                     ! 1 = the last Ctrl+click in an editor control was on a name
+    ViewerGo(STRING pFile, LONG pLine, STRING pFrom, LONG pSeq)                        ! another file, in the viewer window, at a line
+    VwPut(LONG pKind, LONG pMsg)                                                       ! a VwMsgT into the box of its kind, for the other thread to take
+    VwTake(LONG pKind),LONG                                                            ! the VwMsgT waiting in a box, which is then empty; 0 = none waits
+    VwFree(LONG pMsg)                                                                  ! a VwMsgT disposed, with the text it holds
+    VwEnd()                                                                            ! the main thread is ending: the boxes emptied, and nothing kept in them again
+    ViewerNote()                                                                       ! word from the viewer's thread
+    ViewerUp(),BYTE                                                                    ! 1 = the viewer's window is there, or is being made
+    NameOther()                                                                        ! a Names row declared in another file
+    Viewer()                                                                           ! the viewer window, on its own thread
+    SciMarks()                                                                         ! the changed lines coloured in the editor
+    SciClick(BYTE pView)                                                               ! Ctrl+click: to the declaration; pView 1 = the click was in the After view
+    SciLook(VitSciControl pS, LONG pPos, StringTheory pWd, LONG pLn),LONG              ! the name at a place in an editor, and its row of the cross-reference; pLn = the source line it stands for
+    SciFieldRow(STRING pU, LONG pLn, LONG pFrom),LONG                                  ! the next row used on a line that is a name, or a field of that name
+    SciStep(LONG pLn)                                                                  ! a jump to a line, kept for Alt+Left and Alt+Right
+    SciBack(LONG pDir)                                                                 ! Alt+Left / Alt+Right
+    SciSave()                                                                          ! Ctrl+S
+    SciMayClose(),BYTE                                                                 ! 1 = unsaved changes saved or left
+    MODULE('win32')
+      SciSleep(ULONG pMs),PASCAL,NAME('Sleep')
+      SciThisProcess(),UNSIGNED,PASCAL,NAME('GetCurrentProcess')
+      SciEndProcess(UNSIGNED pProc, UNSIGNED pCode),SIGNED,PASCAL,PROC,NAME('TerminateProcess')
+      SciWinFocus(UNSIGNED pHwnd),UNSIGNED,PASCAL,PROC,NAME('SetFocus')                ! the keyboard to the editor
+      SciWinGetFocus(),UNSIGNED,PASCAL,NAME('GetFocus')
+      SciGetWinLong(UNSIGNED pHwnd, SIGNED pIndex),LONG,PASCAL,NAME('GetWindowLongA')
+      SciSetWinLong(UNSIGNED pHwnd, SIGNED pIndex, LONG pNew),LONG,PASCAL,PROC,NAME('SetWindowLongA')
+      SciMonitor(UNSIGNED pHwnd, LONG pFlags),UNSIGNED,PASCAL,NAME('MonitorFromWindow')
+      SciSetProp(UNSIGNED pHwnd, *CSTRING pName, UNSIGNED pData),LONG,PASCAL,RAW,PROC,NAME('SetPropA')
+      SciGetProp(UNSIGNED pHwnd, *CSTRING pName),UNSIGNED,PASCAL,RAW,NAME('GetPropA')
+      SciGetText(UNSIGNED pHwnd, *CSTRING pText, LONG pMax),LONG,PASCAL,RAW,PROC,NAME('GetWindowTextA')
+      SciTextLen(UNSIGNED pHwnd),LONG,PASCAL,NAME('GetWindowTextLengthA')
+      SciRemoveProp(UNSIGNED pHwnd, *CSTRING pName),UNSIGNED,PASCAL,RAW,PROC,NAME('RemovePropA')
+      SciIsWindow(UNSIGNED pHwnd),LONG,PASCAL,NAME('IsWindow')
+      VsMoveFileEx(*CSTRING pFrom, *CSTRING pTo, ULONG pFlags),LONG,PASCAL,RAW,NAME('MoveFileExA')
+      VsSetHook(LONG pKind, LONG pProc, LONG pMod, LONG pThread),LONG,PASCAL,NAME('SetWindowsHookExA')
+      VsUnhook(LONG pHook),LONG,PASCAL,PROC,NAME('UnhookWindowsHookEx')
+      VsNextHook(LONG pHook, LONG pCode, LONG pKey, LONG pBits),LONG,PASCAL,NAME('CallNextHookEx')
+      VsActiveWin(),LONG,PASCAL,NAME('GetActiveWindow')
+      VsThisThread(),LONG,PASCAL,NAME('GetCurrentThreadId')
+    END
+    SciInit()                                                                          ! the editor made, when SciLexer.dll is there
+    AftSetup()                                                                         ! the After view dressed and hidden, at the window's first event
+    AftFill(StringTheory pOut)                                                         ! the transformed text into the After view, its place on screen kept
+    AftMarks()                                                                         ! the changed lines of the After view: their fill and their dot
+    AmSetup(VitSciControl pS)                                                          ! the changed-line dots of a control and their margin
+    AftShow(LONG pA)                                                                   ! the After view to line pA, on the editor's caret row on screen
+    AftCaret()                                                                         ! the view's caret moved: the editor follows
+    AftFocus()                                                                         ! the keyboard on to the view
+    AftKeys()                                                                          ! the view took the keyboard
+    SciScroll(BYTE pWhich)                                                             ! one pane scrolled: the other to the aligned line
+    SciToggle()                                                                        ! the Edit source button: the editor shown, or the list again
+    SciOff()                                                                           ! the list in the editor's place again, nothing asked
+    SciPlain()                                                                         ! the window's title with no message after it
+    SciWide()                                                                          ! the Wide button: the editor wider, widest, then as it was
+    SciFocus()                                                                         ! the keyboard on to the editor
+    SciUnder()                                                                         ! the keyboard, found in the TEXT under the editor, on to the editor
+    SciJump(LONG pLn)                                                                  ! JumpToLine with the editor up
+    SciKeys()                                                                          ! the editor took the keyboard
+    SciXref()                                                                          ! the cross-reference, for Ctrl+click
+    SciTextOf(VitSciControl pS, StringTheory pSt)                                      ! an editor control's whole text
+    FndBox(LONG pFeq, *CSTRING pZ, BYTE pTyped)                                        ! THE reader of a find box: its text as typed, the spaces on its end too
+    SciFindRead(BYTE pTyped)                                                           ! the main row's box that has the keyboard, read
+    SciFindSeed(VitSciControl pS, *CSTRING pZ)                                         ! the selection, or the word at the caret, as the text to find
+    SciFind(VitSciControl pS, *CSTRING pTxt, BYTE pCase, BYTE pWord, BYTE pRx, LONG pDir, *STRING pMsg),BYTE,PROC ! the next or previous match selected; 1 = found
+    SciFindShow(BYTE pRows)                                                            ! Ctrl+F, Ctrl+H: the find row under the editor
+    SciFindHide()                                                                      ! Esc: the find row away
+    SciFindLay()                                                                       ! the find row's controls shown or hidden, the editor sized to suit
+    SciFindGo(LONG pDir)                                                               ! Enter, F3, Shift+F3 in the editor
+    SciFindKey()                                                                       ! a key in the find row
+    SciRepl(BYTE pAll)                                                                 ! Replace, Replace all
+    SciHit(VitSciControl pS, *CSTRING pTxt, BYTE pWord),LONG                           ! the control's search in its target, Whole word as Regex reads it
+    SciWordAt(VitSciControl pS, LONG pPos),BYTE                                        ! 1 = the character at pPos is one of a name
+    SciPutTarget(StringTheory pSt),LONG,PROC                                           ! the editor's target replaced; the length put there
+    RxCompile(vitRegex pRx, *CSTRING pPat, BYTE pCase, BYTE pWord, *STRING pMsg),BYTE  ! the Regex tick: every use of VitRegex is in these four
+    RxFind(StringTheory pText, *CSTRING pPat, BYTE pCase, BYTE pWord, LONG pFrom, LONG pDir, *LONG pS, *LONG pE, *STRING pMsg),BYTE
+    RxRepl(StringTheory pText, *CSTRING pPat, BYTE pCase, BYTE pWord, LONG pS, LONG pE, StringTheory pRepl, StringTheory pOut, *STRING pMsg),BYTE
+    RxReplAll(StringTheory pText, *CSTRING pPat, BYTE pCase, BYTE pWord, StringTheory pRepl, *STRING pMsg),LONG
     LoadUiPrefs()                                                                      ! colour: read VitStyle.ui.txt (CHGCOLOR/CHGCOLOR2) or defaults
     SaveUiPrefs()                                                                      ! colour: write it (best-effort)
     DarkenColor(LONG pC),LONG                                                          ! colour: selected-variant shade of the changed-line fill
     UiNum(StringTheory pSt, STRING pKey),LONG                                          ! colour: digit-walk the number after pKey in the UPPERED prefs text (0 = absent)
+    VmEvent()                                                                          ! Go to a procedure, Find in all files, the marks of the checks: what each takes from an event
+    TextAll(LONG pFeq)                                                                 ! Ctrl+A in a TEXT box: all of its text selected
+    VmAlrt(LONG pKey)                                                                  ! a key the window takes wherever the keyboard is in it
+    VgOpen()                                                                           ! Ctrl+G: the list of the procedures, methods and routines, to go to one
+    HelpOpen()                                                                         ! Help, or F1: what the buttons and the keys do
+    HelpKey(LONG pCode, LONG pKey, LONG pBits),LONG,PASCAL                             ! F1 in the main window, taken before the runtime has it
+    HelpText(LONG pTopic, StringTheory pTo)                                            ! the text of one topic of the help
+    VgScan(StringTheory pSrc)                                                          ! the procedures, methods and routines of a text, into VgAllQ
+    VgNarrow(STRING pFind, LONG pCur),LONG                                             ! VgQ: the rows of VgAllQ whose name holds pFind; returns the row of the one line pCur is in
+    VgJump(LONG pLn)                                                                   ! the editor, or the Before list, to a line - with the editor, Alt+Left comes back
+    VgCh(STRING pC, BYTE pDots),BYTE                                                   ! 1 = a character of a name: a letter, a digit or _, and with pDots : and .
+    FiaRun()                                                                           ! Ctrl+Shift+F: the find row's text in the file in the editor and the files read with it
+    FiaFile(StringTheory pT, STRING pPath, STRING pShown, vitRegex pRx)                ! the lines of one text that hold a match, into FiaQ; pRx the pattern compiled, with Regex ticked
+    FiaWord(StringTheory pS, LONG pK),BYTE                                             ! 1 = character pK of pS is one of a name, as Whole word reads it
+    FiaShow()                                                                          ! the lines found, in the Changes list's place
+    FiaHide()                                                                          ! the Changes list, or the Names list, in that place again
+    FiaPlace()                                                                         ! the lines found kept where the Changes list is, through a reflow
+    FiaGo()                                                                            ! Enter or a double-click on a line found: to that line
+    BmMarks()                                                                          ! after a preview run: the marks of the checks in the editor's margin
+    BmKind(StringTheory pO, StringTheory pB, LONG pI, StringTheory pT, StringTheory pW),BYTE ! After row pI: 1 = a possible-bug comment the run adds, 2 = a note, 0 = neither
+    BmDwell(BYTE pOn)                                                                  ! the mouse rests in the editor (1), or moves on (0)
+    BmClick()                                                                          ! a click in the margin of the marks
+    BmShow(LONG pLn)                                                                   ! the text of the mark of line pLn, shown under it
   END
 
 rl        VitRules
-eng       VitEngine                                                                    ! owns tk/syms/rw/tmr for the in-process preview
+eng       VitEngine2                                                                   ! owns tk/syms/rw/tmr for the in-process preview
 wbRl      VitRules                                                                     ! SCRATCH rules instance - startup user-file validation + workbench lint/test; the LIVE rl/eng are never touched by a draft
-wbEng     VitEngine                                                                    ! scratch engine over wbRl for the workbench test run
+wbEng     VitEngine2                                                                   ! scratch engine over wbRl for the workbench test run
 rulesFn   StringTheory
 profFn    StringTheory
 userFn    StringTheory                                                                 ! VitStyle.rules.txt next to the exe
@@ -102,6 +231,85 @@ raw       StringTheory                                                          
 scratch   StringTheory
 selSt     StringTheory
 srcBuf    StringTheory                                                                 ! the current preview SOURCE (demo / opened file / pasted snippet)
+Sci       VitSciControl                                                                ! the Before pane as an editor, over ?BeforeSci
+sciOn     BYTE                                                                         ! 1 = the editor is showing, the Before list hidden behind it
+sciHas    BYTE                                                                         ! 1 = SciLexer.dll is there and the editor is made: the Edit source button shows
+sciWide   BYTE                                                                         ! the Wide button: 0 = the editor in the Before pane, 1 = over the After pane too, 2 = the whole window
+Aft       VitSciControl                                                                ! the After pane as a read-only view, over ?AfterSci: shown with the editor
+aftHas    BYTE                                                                         ! 1 = the view is made, beside an editor that was made
+aftOn     BYTE                                                                         ! 1 = the view is showing, the After list hidden behind it
+aftTxt    &CSTRING                                                                     ! the text the view holds, so a run that changes nothing sets nothing
+aftBad    BYTE                                                                         ! 1 = the view's lines are not the After rows one for one: its marks are left off
+scrBef    LONG                                                                         ! the editor's first visible line (0-based) we last know: a scroll that leaves it so is our own echo
+scrAft    LONG                                                                         ! the same for the After view
+scrLock   BYTE                                                                         ! 1 = one pane is being scrolled to the other: its scroll is not passed back
+vwThread  LONG                                                                         ! the viewer window's thread, 0 while it is not open
+vwEng     VitEngine2                                                                   ! the cross-reference of a file the viewer shows: never the preview's engine
+vwEngOk   BYTE                                                                         ! vwEng.Init done
+VwIncQ    QUEUE,PRE(vwi)                                                               ! each file the viewer read: its INCLUDEd files, and where each was read from
+seq         LONG                                                                       ! the reading it belongs to (vwSeq)
+nameU       STRING(260)                                                                ! an INCLUDEd file's name, upper case
+path        STRING(520)                                                                ! and where it was read from
+          END
+vwSeq     LONG                                                                         ! the files read for the viewer, counted: each reading has its own rows in VwIncQ
+vwProp    CSTRING('VitStyleViewer')                                                    ! a property of the main window: the viewer's window, 1 while it is being made
+vwX       LONG                                                                         ! where the viewer was last, for the next time (VitStyle.ui.txt); vwW 0 = never shown
+vwY       LONG
+vwW       LONG
+vwH       LONG
+vwOwn     UNSIGNED                                                                     ! the main window, which carries vwProp
+vwLock    &ICriticalSection                                                            ! held while a box is looked in or changed
+vwBox     LONG,DIM(4)                                                                  ! a VwMsgT waiting to be taken, by its kind: VW:Show, VW:Need, VW:Moved; 0 = none
+vwWin     UNSIGNED                                                                     ! as the main thread ends: the viewer's window
+vwQuit    BYTE                                                                         ! 1 = the main thread is ending: nothing more is kept in a box
+VW:Show   EQUATE(1)                                                                    ! main thread to viewer: a VwMsgT to show waits in its box
+VW:Need   EQUATE(2)                                                                    ! viewer to main thread: a VwMsgT naming a file it wants waits in its box
+VW:Closed EQUATE(3)                                                                    ! viewer to main thread: the window has closed
+VW:Moved  EQUATE(4)                                                                    ! viewer to main thread: a VwMsgT with where its window now is waits in its box
+VwMsgT    CLASS,TYPE                                                                   ! made by one thread, put in a box, taken by the other, which then owns it
+path        CSTRING(261)                                                               ! to the viewer: the file read. To the main thread: the file wanted, as the cross-reference names it
+from        CSTRING(261)                                                               ! to the main thread: the file whose cross-reference named it
+line        LONG
+seq         LONG                                                                       ! the reading of the file (vwSeq): the one to show, or the one whose cross-reference named the file wanted
+x           LONG
+y           LONG
+w           LONG
+h           LONG
+err         CSTRING(200)                                                               ! to the viewer: why there is nothing to show
+txt         &CSTRING                                                                   ! the file's text
+xrf         &CSTRING                                                                   ! its cross-reference
+          END
+sciLoad   BYTE                                                                         ! 1 = srcBuf was loaded, not typed: the editor takes it
+sciBak    BYTE                                                                         ! 1 = the file as it was opened is on disk as name.bak, written by a save of this opening
+sciDisk   StringTheory                                                                 ! the bytes of the file shown, as VitStyle read them or last wrote them
+sciTxt    &CSTRING                                                                     ! the text handed to the editor
+sciFont   CSTRING('Consolas')
+sciWords  CSTRING('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_:')  ! a name's characters
+sciFile   CSTRING(261)                                                                 ! the file shown, for Ctrl+S; blank for the demo or a paste
+sciTyped  BYTE                                                                         ! 1 = text that has no file holds typing from before the editor was put away
+sciTitle  STRING(200)                                                                  ! the window's own title
+sciNul    BYTE                                                                         ! 1 = the title says that the text holds a NUL byte
+sciBackN  LONG                                                                         ! the place in SciBackQ shown now
+sciJump   LONG                                                                         ! a Ctrl+click's line, gone to on the next tick
+fndUp     BYTE                                                                         ! the find row under the editor: 0 = away, 1 = find, 2 = find and replace
+fndIn     BYTE(1)                                                                      ! what the find row searches: 1 = the editor, 2 = the After view (no Replace there)
+fndTxt    STRING(200)                                                                  ! the Find box's own variable - what it shows; the text looked for is fndZ
+fndRep    STRING(200)                                                                  ! the Replace box's own variable; the text put in is fndRepZ
+fndZ      CSTRING(201)                                                                 ! the text to find, exactly as typed: a space on its end counts (FndBox)
+fndRepZ   CSTRING(201)                                                                 ! what a match is replaced by, exactly as typed; empty = the match is taken out
+fndCase   BYTE                                                                         ! Match case
+fndWord   BYTE                                                                         ! Whole word
+fndRx     BYTE                                                                         ! Regex: the text to find is a VitRegex pattern
+fndMsg    STRING(120)                                                                  ! what the last search said
+SciBackQ  QUEUE,PRE(sbk)                                                               ! the lines Ctrl+click went from and to
+ln          LONG
+          END
+SciDeclQ  QUEUE,PRE(sdq),THREAD                                                        ! the cross-reference: a row a use
+nmU         STRING(100)
+file        STRING(260)                                                                ! another file, or blank for the one shown
+dln         LONG                                                                       ! where it is declared
+uln         LONG                                                                       ! a line that uses it, or the declaration's own
+          END
 outBuf    StringTheory                                                                 ! transformed text
 logBuf    StringTheory                                                                 ! change log from TransformText
 fidelity  STRING(96),AUTO                                                              ! 80 overflowed by 3 on the longest form - 'file: ' + 55 of the name + '  (in-file types only)'
@@ -125,6 +333,10 @@ syncOn    BYTE(1)                                                               
 shortCap  BYTE                                                                         ! 1 = the change-list button row is in its NARROW form. Set by ResizeControls and read by SortChanges, which also writes
                                                                                        !   ?SortBtn's caption - without this the two fight and the long text reappears on a narrow window at the next sort.
 sortMode  BYTE                                                                         ! 0 = changes sorted by rule#, 1 = by line#
+hideLay   BYTE                                                                         ! 1 = Hide layout changes is ticked (HIDELAYOUT in VitStyle.ui.txt)
+layHid    LONG                                                                         ! how many changed lines it hides in this preview
+helpHook  LONG                                                                         ! the keyboard hook that takes F1, and the window it is for
+helpWin   LONG
 
 DocsQ     QUEUE,PRE(dq)
 name        STRING(vr:maxName)
@@ -157,6 +369,7 @@ txtBg       LONG                                                                
 txtSFg      LONG                                                                       !   a 2-long fg/bg tuple exactly (the LIST read the sync field as the
 txtSBg      LONG                                                                       !   selected pair). COLOR:None (-1) = no override, theme default.
 aln         LONG                                                                       ! pane sync: the aligned AFTER line (trailing data field, not displayed - like DispQ.grpRow)
+lay         BYTE                                                                       ! 1 = only its layout changed, and Hide layout changes took its mark off
           END
 
 PvAftQ    QUEUE,PRE(aq)                                                                ! after pane, one row per transformed line
@@ -174,6 +387,23 @@ ln          LONG                                                                
 rule        LONG                                                                       ! rule id (SORT key for by-rule# vs by-line#)
 desc        STRING(255)                                                                ! the change text (before ==> after)
           END
+chgLint   LONG                                                                         ! how many rows of ChgQ a check wrote
+NmQ       QUEUE,PRE(nq)                                                                ! the Names list: the cross-reference of the file shown
+ln          LONG                                                                       ! the line a double-click goes to: where it is declared, or the row's first use
+txt         STRING(255)
+          END
+namesOn   BYTE                                                                         ! 1 = the Names list shows in the Changes list's place
+nmFind    STRING(40)                                                                   ! the Names search box: only the names with this in them
+CpQ       QUEUE,PRE(cpq)                                                               ! the Copies list: the places the lines chosen in the editor appear again
+ln          LONG                                                                       ! the line a double-click goes to
+txt         STRING(255)
+          END
+CpHitQ    QUEUE(VitCopyHitQType)                                                       ! the places, as the engine answers them
+          END
+copiesOn  BYTE                                                                         ! 1 = the Copies list shows in the Changes list's place
+cpFrom    LONG                                                                         ! the lines chosen
+cpTo      LONG
+cpHdr     STRING(60)                                                                   ! the words over the Copies list
 
 EffQ      QUEUE,PRE(eq)                                                                ! the Effective selection panel, one row per line of the engine's selection table
 txt         STRING(255)
@@ -261,7 +491,7 @@ uiFn       StringTheory                                                         
 userLoaded BYTE                                                                        ! VitStyle.rules.txt present + validated + appended to the live set
 profSaid   BYTE                                                                        ! the PROFILES SKIPPED box has been shown - once a session is enough
 profLoaded BYTE                                                                        ! VitStyle.profiles.txt is in the live set - the workbench's scratch set loads it only then
-profBad    BYTE                                                                        ! VitStyle.profiles.txt was skipped for an error - a Save... must not write into it
+wbPfBad    BYTE                                                                        ! WbLint found an error in VitStyle.profiles.txt: Save will skip that file
 wbPickTxt  STRING(70)                                                                  ! workbench droplist display
 draftVar   CSTRING(4096)                                                               ! the draft rule text (TEXT control; one logical rule, | continuations ok)
 wbGrp      STRING(vr:maxName)                                                          ! target GROUP (default my-rules)
@@ -312,6 +542,51 @@ aln         LONG                                                                
 ! single preview refresh, which is the sort of thing that is nobody's bug until it is.
 debugIt long
 
+! ---- Go to a procedure (Ctrl+G) ----
+VgAllQ    QUEUE,PRE(vga)                                                               ! every procedure, method and routine of the source, in the order of the text
+ln          LONG                                                                       ! the line its header is on
+kind        STRING(10)                                                                 ! Procedure, Method or Routine
+nm          STRING(160)                                                                ! its label; for a routine, the procedure it is in as well
+nmU         STRING(160)                                                                ! the same in upper case, for the box that narrows the list
+          END
+VgQ       QUEUE,PRE(vgq)                                                               ! the rows of VgAllQ the list shows: those whose name holds the text typed
+ln          LONG                                                                       ! as VgAllQ
+kind        STRING(10)                                                                 ! as VgAllQ
+nm          STRING(160)                                                                ! as VgAllQ
+nmU         STRING(160)                                                                ! as VgAllQ
+          END
+! the first words that open a structure the data can hold, each between blanks: the declarations, and the parts
+! of a window or a report
+VG:Open1  EQUATE(' CLASS INTERFACE MAP MODULE GROUP QUEUE RECORD FILE VIEW JOIN WINDOW ')
+VG:Open2  EQUATE(' APPLICATION REPORT SHEET TAB OPTION MENU MENUBAR TOOLBAR ITEMIZE OLE DETAIL HEADER FOOTER FORM BREAK ')
+! ---- Find in all files (Ctrl+Shift+F) ----
+FiaQ      QUEUE,PRE(fia)                                                               ! a row a line found
+shown       STRING(60)                                                                 ! its file, as the list names it
+ln          LONG                                                                       ! its number
+txt         STRING(255)                                                                ! its text
+path        STRING(260)                                                                ! the file read; blank for the text in the editor
+col         LONG                                                                       ! where the first match on the line starts, from 1
+mlen        LONG                                                                       ! and how long it is
+          END
+fiaOn     BYTE                                                                         ! 1 = the lines found show in the Changes list's place
+fiaSrc    CSTRING(261)                                                                 ! the file in the editor when they were found
+fiaNone   LONG                                                                         ! the files whose Regex search was given up: too many matches of no characters
+FIA:Max   EQUATE(2000)                                                                 ! the most lines listed
+! ---- the marks of the checks in the editor's margin ----
+BmQ       QUEUE,PRE(bmq)                                                               ! a row a line marked
+ln          LONG                                                                       ! the source line the comments would be written above
+bug         BYTE                                                                       ! 1 = a possible bug among them: the red mark; 0 = notes only: the blue one
+tip         STRING(1000)                                                               ! their text, a comment a line
+          END
+bmTip     BYTE                                                                         ! 1 = the text of a mark is showing
+BM:Bug    EQUATE(20)                                                                   ! the markers: a possible bug, a red circle
+BM:Note   EQUATE(21)                                                                   ! a note or a hint, a blue square
+BM:Mask   EQUATE(0300000h)                                                             ! the two as the margin's mask: bits 20 and 21
+AM:ChgA   EQUATE(3)                                                                    ! a changed line's dot, in a margin of its own beside the code: a block of colour A
+AM:ChgB   EQUATE(4)                                                                    !   and of colour B
+AM:Mask   EQUATE(018h)                                                                 ! the two as that margin's mask: bits 3 and 4
+EV:Help   EQUATE(EVENT:User + 60)                                                      ! F1 was pressed in the main window
+
 ! the main window. FORMAT picture widths, ALRT keys and the resize reflow are where the layout is decided.
 !    Left column = selection controls (fixed width); right column = live preview (grows on resize).
 !    RESIZE + MAX + opens maximized (0{PROP:Maximize} after open); ResizeControls reflows the LISTs.
@@ -322,6 +597,7 @@ W WINDOW('VitStyle - rule selection & live preview'),AT(,,640,384),CENTER,GRAY,S
     PROMPT('Style:'),AT(6,20),USE(?PROMPT2)
     LIST,AT(34,18,140,12),USE(styPickTxt),DROP(15),FROM(StyQ),FORMAT('156L(2)@s70@')
     BUTTON('&Apply'),AT(178,17,48,14),USE(?ApplyBtn)
+    BUTTON('Help'),AT(230,17,26,14),USE(?HelpBtn),TIP('What the buttons and the keys do - F1')
     LIST,AT(6,36,250,150),USE(?GrpList),VSCROLL,FROM(DispQ),FORMAT('24L(2)~St~@s' &    |
         '6@88L(2)~Group~@s50@66L(2)~Choice~@s50@42L(2)~Rules~@s20@'),ALRT(MouseLeft2)
     BUTTON('&Toggle'),AT(6,190,40,14),USE(?ToggleBtn)
@@ -330,7 +606,8 @@ W WINDOW('VitStyle - rule selection & live preview'),AT(,,640,384),CENTER,GRAY,S
     BUTTON('&Bench...'),AT(146,190,52,14),USE(?WbBtn)
     BUTTON('&Close'),AT(200,190,56,14),USE(?CloseBtn)
     PROMPT('About the highlighted group:'),AT(6,210),USE(?PROMPT3)
-    TEXT,AT(6,220,250,66),USE(docTxt),VSCROLL,READONLY
+    CHECK('Hide &layout changes'),AT(168,208,88,10),USE(hideLay),TIP('Do not mark a line when only its spacing or line breaks changed')
+    TEXT,AT(6,220,250,66),USE(docTxt),VSCROLL,READONLY,ALRT(CtrlA)
     PROMPT('Effective selection (the engine''s own table):'),AT(6,290),USE(?PROMPT4)
     LIST,AT(6,300,250,78),USE(?EffList),VSCROLL,HSCROLL,FROM(EffQ),FORMAT('1020L(2)@s255@')
     ! ---- right column: live preview ----
@@ -339,15 +616,19 @@ W WINDOW('VitStyle - rule selection & live preview'),AT(,,640,384),CENTER,GRAY,S
     BUTTON('&Paste...'),AT(362,4,44,14),USE(?PasteBtn)
     STRING(@s96),AT(410,7,,10),FULL,USE(fidelity)                                      ! @s96 = the buffer: @s80 would clip the 83-character longest form
     PROMPT('Before'),AT(262,22),USE(?PROMPT5)
+    BUTTON('&Edit source'),AT(296,19,56,12),USE(?SciBtn),HIDE
+    BUTTON('&Wide'),AT(354,19,48,12),USE(?SciWideBtn),HIDE
     PROMPT('After (live)'),AT(450,22),USE(?AfterHdr)
     ! changed lines: '> ' prefix + cell colour (the * modifier + 4-LONG tuple per column)
     ! A FIXED-WIDTH FONT, so code that lines up in the file lines up on screen. The text column scrolls on its own
     !   (S) far enough to show all 255 characters - 4 units a character in Consolas 9 - where a line cut to fit
     !   ends in '...'; ResizeControls fits the column to its pane so that scroll bar stays in view.
     LIST,AT(262,32,184,252),USE(?BeforeList),VSCROLL,FROM(PvBefQ),FONT('Consolas',9),FORMAT('36R(2)' & |
-        '~Line~@n5@136L(2)*~Source~S(1040)@s255@')
+        '~Line~@n7@136L(2)*~Source~S(1040)@s255@')
+    TEXT,AT(262,32,184,252),USE(?BeforeSci)                                            ! the editor sits over it: a TEXT, so it can hold the focus
     LIST,AT(450,32,184,252),USE(?AfterList),VSCROLL,FROM(PvAftQ),FONT('Consolas',9),FORMAT('36R(2)~' & |
-        'Line~@n5@136L(2)*~Transformed~S(1040)@s255@')
+        'Line~@n7@136L(2)*~Transformed~S(1040)@s255@')
+    TEXT,AT(450,32,184,252),USE(?AfterSci)                                             ! the After view sits over it, as the editor sits over the Before list
     PROMPT('Changes (click a row to jump both panes):'),AT(262,290),USE(?ChangesHdr)
     ! Widths here and the Xpos offsets in ResizeControls MUST be kept in step: the resize
     ! sets Xpos only, never Width, so a button widened here and not re-offset there overlaps
@@ -357,8 +638,32 @@ W WINDOW('VitStyle - rule selection & live preview'),AT(,,640,384),CENTER,GRAY,S
     BUTTON('Sort: rule#'),AT(472,288,66,12),USE(?SortBtn)
     BUTTON('&<< Prev'),AT(542,288,44,12),USE(?PrevChg)
     BUTTON('&Next >'),AT(590,288,44,12),USE(?NextChg)
+    BUTTON('Appl&y this'),AT(262,288,46,12),USE(?ChgApplyBtn),HIDE,TIP('Write the change picked into the editor, and nothing else - Alt+Y')
     LIST,AT(262,300,372,78),USE(?ChangeList),VSCROLL,FROM(ChgQ),FORMAT('40R(2)~L' &    |
-        'ine~@n5@50R(2)~Rule~@n6@340L(2)~Change~@s255@'),ALRT(MouseLeft2)
+        'ine~@n7@50R(2)~Rule~@n6@340L(2)~Change~@s255@'),ALRT(MouseLeft2),ALRT(CtrlMouseLeft2)
+    LIST,AT(262,300,372,78),USE(?NamesList),VSCROLL,FROM(NmQ),FONT('Consolas',9),FORMAT('40R(2)~Line~@n7@330L(2)~Name, where it is declared, and its uses~@s255@'),ALRT(MouseLeft2),HIDE
+    LIST,AT(262,300,372,78),USE(?CopiesList),VSCROLL,FROM(CpQ),FONT('Consolas',9),FORMAT('40R(2)~Line~@n7@330L(2)~Where the same statements are~@s255@'),ALRT(MouseLeft2),HIDE
+    BUTTON('Na&mes'),AT(348,288,44,12),USE(?NamesBtn)
+    ENTRY(@s40),AT(262,288,82,12),USE(nmFind),IMM,HIDE
+    STRING(@s60),AT(262,290,82,10),USE(cpHdr),HIDE
+    ! ---- the editor's find row: hidden until Ctrl+F or Ctrl+H in the editor, placed by ResizeControls ----
+    ! in the order Tab goes through them; SciFindLay shows and hides them by ranges of this order
+    PROMPT('Find'),AT(262,254),USE(?fndPrompt),HIDE
+    ENTRY(@s200),AT(292,252,60,12),USE(fndTxt),IMM,HIDE,ALRT(EnterKey),ALRT(CtrlF),ALRT(CtrlH),ALRT(F3Key),ALRT(ShiftF3),ALRT(EscKey)
+    PROMPT('Replace'),AT(262,240),USE(?fndRepPrompt),HIDE
+    ENTRY(@s200),AT(292,238,60,12),USE(fndRep),IMM,HIDE,ALRT(EnterKey),ALRT(CtrlF),ALRT(CtrlH),ALRT(F3Key),ALRT(ShiftF3),ALRT(EscKey)
+    BUTTON('Next'),AT(394,252,28,12),USE(?fndNextBtn),HIDE,ALRT(CtrlF),ALRT(CtrlH),ALRT(F3Key),ALRT(ShiftF3),ALRT(EscKey)
+    BUTTON('Previous'),AT(354,252,38,12),USE(?fndPrevBtn),HIDE,ALRT(CtrlF),ALRT(CtrlH),ALRT(F3Key),ALRT(ShiftF3),ALRT(EscKey)
+    BUTTON('Replace'),AT(354,238,38,12),USE(?fndRepBtn),HIDE,ALRT(CtrlF),ALRT(CtrlH),ALRT(F3Key),ALRT(ShiftF3),ALRT(EscKey)
+    BUTTON('Replace all'),AT(394,238,44,12),USE(?fndAllBtn),HIDE,ALRT(CtrlF),ALRT(CtrlH),ALRT(F3Key),ALRT(ShiftF3),ALRT(EscKey)
+    CHECK('Match case'),AT(262,268,50,12),USE(fndCase),HIDE,ALRT(CtrlF),ALRT(CtrlH),ALRT(F3Key),ALRT(ShiftF3),ALRT(EscKey)
+    CHECK('Whole word'),AT(314,268,52,12),USE(fndWord),HIDE,ALRT(CtrlF),ALRT(CtrlH),ALRT(F3Key),ALRT(ShiftF3),ALRT(EscKey)
+    CHECK('Regex'),AT(368,268,36,12),USE(fndRx),HIDE,ALRT(CtrlF),ALRT(CtrlH),ALRT(F3Key),ALRT(ShiftF3),ALRT(EscKey)
+    BUTTON('X'),AT(424,252,14,12),USE(?fndCloseBtn),HIDE,TIP('Close the find row - Esc'),ALRT(CtrlF),ALRT(CtrlH),ALRT(F3Key),ALRT(ShiftF3),ALRT(EscKey)
+    STRING(@s120),AT(406,270,40,10),USE(fndMsg),HIDE
+    ! ---- Find in all files (Ctrl+Shift+F): the lines found, in the Changes list's place - FiaPlace puts them there ----
+    PROMPT('Found'),AT(262,290,200,10),USE(?FiaHdr),HIDE
+    LIST,AT(262,300,372,78),USE(?FiaList),VSCROLL,FROM(FiaQ),FONT('Consolas',9),FORMAT('80L(2)~File~@s60@36R(2)~Line~@n6@240L(2)~Text~S(1040)@s255@'),ALRT(MouseLeft2),ALRT(EnterKey),ALRT(EscKey),HIDE
   END
 
 NameW WINDOW('Save profile'),AT(,,210,52),CENTER,MODAL,SYSTEM,GRAY,FONT('Segoe UI',9)
@@ -444,29 +749,29 @@ WbW WINDOW('Rule workbench - user rules in VitStyle.rules.txt'),AT(,,480,326),CE
     PROMPT('Group:'),AT(340,6),USE(?WbP2)
     ENTRY(@s50),AT(366,4,108,12),USE(wbGrp)
     PROMPT('Rule text - pattern ==> replacement, then optional WHERE / NOTE(...) / SKIP / ONCE:'),AT(6,20),USE(?WbP3)
-    TEXT,AT(6,30,468,44),USE(draftVar),VSCROLL
+    TEXT,AT(6,30,468,44),USE(draftVar),VSCROLL,ALRT(CtrlA)
     BUTTON('&Lint'),AT(6,78,44,14),USE(?WbLintBtn)
     BUTTON('&Test'),AT(54,78,44,14),USE(?WbTestBtn)
     BUTTON('&Save'),AT(388,78,44,14),USE(?WbSaveBtn)
     BUTTON('Cancel'),AT(436,78,38,14),USE(?WbCancelBtn)
     PROMPT('Lint (combined shipped + user + draft; zero errors required to save):'),AT(6,96),USE(?WbP4)
-    TEXT,AT(6,106,468,40),USE(wbLintTxt),VSCROLL,READONLY
+    TEXT,AT(6,106,468,40),USE(wbLintTxt),VSCROLL,READONLY,ALRT(CtrlA)
     PROMPT('Draft fires on the current preview source:'),AT(6,150),USE(?WbChgHdr)
     LIST,AT(6,160,468,48),USE(?WbChgList),VSCROLL,FROM(WbChgQ),FORMAT('40R(2)~Lin' &   |
-        'e~@n5@420L(2)~Change~@s255@')
+        'e~@n7@420L(2)~Change~@s255@')
     PROMPT('Before'),AT(6,212),USE(?WbP5)
     PROMPT('After (draft applied on top of the current selection)'),AT(242,212),USE(?WbP6)
     ! the same font and scrolling text column as the main window's panes; 184 = 232 less 36 for Line and 12 for the scroll bar
     LIST,AT(6,222,232,98),USE(?WbBefList),VSCROLL,FROM(WbBefQ),FONT('Consolas',9),FORMAT('36R(2)~Lin' & |
-        'e~@n5@184L(2)*~Source~S(1040)@s255@')
+        'e~@n7@184L(2)*~Source~S(1040)@s255@')
     LIST,AT(242,222,232,98),USE(?WbAftList),VSCROLL,FROM(WbAftQ),FONT('Consolas',9),FORMAT('36R(2)~L' & |
-        'ine~@n5@184L(2)*~Transformed~S(1040)@s255@')
+        'ine~@n7@184L(2)*~Transformed~S(1040)@s255@')
   END
 
 dbg StringTheory                                                                       ! for trace
 
   CODE
-  rulesFn.setValue(command('1'))
+  rulesFn.setValue(CmdArg(1))
   rulesFn.trim()
   if ~rulesFn._DataEnd
     ! the default rule file, and it is named on screen: a preview has to say which rule
@@ -475,120 +780,237 @@ dbg StringTheory                                                                
     if ~exists(rulesFn.getValue())
       Message('VitStyle: no rule file given, and the default ' & clip(rulesFn.getValue()) & |
               ' is not in this directory.||Run:  VitStyle <<rulefile>', 'VitStyle', ICON:Exclamation)
-      halt(1)                                                                  ! fatal path: a bare halt() exits 0 and scripts read SUCCESS
+      halt(1)                                                                ! fatal path: a bare halt() exits 0 and scripts read SUCCESS
     end
-    Message('No rule file given - using ' & clip(rulesFn.getValue()) & '.' &   |
+    Message('No rule file given - using ' & clip(rulesFn.getValue()) & '.' & |
             '||Run  VitStyle <<rulefile>  to choose a different one.', 'VitStyle', ICON:Asterisk)
   end
   profFn.setValue(ExeDir())
   profFn.append('VitStyle.profiles.txt')
-  userFn.setValue(ExeDir())                                                    ! the user rulefile lives next to the exe,
-  userFn.append('VitStyle.rules.txt')                                          !        like the profile file
-  uiFn.setValue(ExeDir())                                                      ! UI prefs (changed-line colour)
+  userFn.setValue(ExeDir())                                                  ! the user rulefile lives next to the exe,
+  userFn.append('VitStyle.rules.txt')                                        !        like the profile file
+  uiFn.setValue(ExeDir())                                                    ! UI prefs (changed-line colour)
   uiFn.append('VitStyle.ui.txt')
   LoadUiPrefs()
+  vwLock &= NewCriticalSection()
 
   LoadEverything()
-  eng.Init(rl)                                                                 ! preview engine shares the loaded rules + resolver
-  eng.progressFn = ''                                                          ! no heartbeat file for the interactive preview
+  eng.Init(rl)                                                               ! preview engine shares the loaded rules + resolver
+  eng.progressFn = ''                                                        ! no heartbeat file for the interactive preview
+  eng.copiesText = 1                                                         ! each preview keeps the statements of the text, for Ctrl+K
   engReady = 1
-  CaptureAlignDefaults()                                                       ! the engine is untouched here, so these ARE the shipped values
-  setStyle = rl.appliedStyle                                                   ! and the opening style's own alignment settings, so the
-  ApplyStyleSettings()                                                         !   first preview is already what a batch run would write
-  SetDemo()                                                                    ! start with the built-in demo source
+  CaptureAlignDefaults()                                                     ! the engine is untouched here, so these ARE the shipped values
+  setStyle = rl.appliedStyle                                                 ! and the opening style's own alignment settings, so the
+  ApplyStyleSettings()                                                       !   first preview is already what a batch run would write
+  SetDemo()                                                                  ! start with the built-in demo source
 
   open(W)
   0{PROP:Text} = 'VitStyle ' & vr:version & ' - rule selection & live preview'
+  sciTitle = 0{PROP:Text}
+  SciInit()
                                                                ! the version in the title, from the SAME
                                                                !   equate every report prints, so the two
                                                                !   cannot drift. Set here rather than in
                                                                !   the WINDOW literal for exactly that.
-  0{PROP:MinWidth}  = 440                                                      ! A FLOOR THE RESIZE CANNOT BE ASKED TO COPE WITH.
-  0{PROP:MinHeight} = 260                                                      !   440 is what the SHORT button row needs. ResizeControls
-                                                                               !   works to rW = winW - 268, so 440 leaves 172 for a row
-                                                                               !   of 120 plus 12 of gaps, and it drops to the short
-                                                                               !   captions below rW 274 rather than clipping them.
-                                                                               !   260 keeps the preview panes above their own 40-unit
-                                                                               !   floor with the change list and the row below it.
-                                                                               !   Set BEFORE the maximise so the first reflow has them.
-  0{PROP:Maximize} = 1                                                         ! open MAXIMIZED (PROP:Maximize on the window) - the preview panes are what the window is for
-  ResizeControls()                                                             ! reflow the preview lists to the maximized client size
-  post(EVENT:Sized)                                                            ! one reflow from INSIDE the loop, so the opening layout is settled whatever order the maximise and the
-                                                                               !   first paint happen in. Cheap, and it makes startup deterministic rather than order-dependent.
-  syncLock = 0 ; lastSync = 0 ; progBef = 1 ; progAft = 1                      ! pane sync baselines
+  0{PROP:MinWidth}  = 440                                                    ! A FLOOR THE RESIZE CANNOT BE ASKED TO COPE WITH.
+  0{PROP:MinHeight} = 260                                                    !   440 is what the SHORT button row needs. ResizeControls
+                                                                             !   works to rW = winW - 268, so 440 leaves 172 for a row
+                                                                             !   of 120 plus 12 of gaps, and it drops to the short
+                                                                             !   captions below rW 274 rather than clipping them.
+                                                                             !   260 keeps the preview panes above their own 40-unit
+                                                                             !   floor with the change list and the row below it.
+                                                                             !   Set BEFORE the maximise so the first reflow has them.
+  0{PROP:Maximize} = 1                                                       ! open MAXIMIZED (PROP:Maximize on the window) - the preview panes are what the window is for
+  ResizeControls()                                                           ! reflow the preview lists to the maximized client size
+  post(EVENT:Sized)                                                          ! one reflow from INSIDE the loop, so the opening layout is settled whatever order the maximise and the
+                                                                             !   first paint happen in. Cheap, and it makes startup deterministic rather than order-dependent.
+  syncLock = 0 ; lastSync = 0 ; progBef = 1 ; progAft = 1                    ! pane sync baselines
   BuildStyleList()
-  BuildDisplay()                                                               ! BuildDisplay does not refresh the preview itself, so:
-  RefreshPreview()
+  BuildDisplay()                                                             ! BuildDisplay does not refresh the preview itself, so:
+  if CmdArg(2) then LoadSourceFile(CmdArg(2)).                               ! a source named after the rule file: opened at once
+  if ~records(PvBefQ) then RefreshPreview().                                 ! none named, or it could not be opened: the demo
   accept
+    if sciHas then Sci.TakeEvent().
+    if aftHas then Aft.TakeEvent().
     case accepted()
     of ?ApplyBtn
-      x = choice(?styPickTxt)                                                  ! the DROP's current selection, 1-based; 0 = none
+      x = choice(?styPickTxt)                                                ! the DROP's current selection, 1-based; 0 = none
       if x
         get(StyQ, x)
         if ~errorcode()
           curStyle = sq:nm
-          free(OvrQ)                                                           ! picking a style resets individual overrides - a style IS the selection
-          setForce = 1                                                         !   and its Align settings, even when it is the style already in force
+          SciPlain()                                                         ! what the title said of the style before is no longer so
+          free(OvrQ)                                                         ! picking a style resets individual overrides - a style IS the selection
+          setForce = 1                                                       !   and its Align settings, even when it is the style already in force
           ApplyOverrides()
         end
       end
     of ?ToggleBtn
       ToggleCurrent()
-    of ?ChgColorBtn                                                            ! pick fills A then B; persists in VitStyle.ui.txt
+    of ?HelpBtn
+      HelpOpen()
+    of ?ChgColorBtn                                                          ! pick fills A then B; persists in VitStyle.ui.txt
       if COLORDIALOG('Changed-line colour A', chgColor)
         if COLORDIALOG('Changed-line colour B (alternating blocks)', chgColor2) then.
         SaveUiPrefs()
-        RefreshPreview()                                                       ! re-mark with the new colours
+        RefreshPreview()                                                     ! re-mark with the new colours
       end
+    of ?hideLay
+      SaveUiPrefs()
+      RefreshPreview()
+    of ?NamesBtn
+      if copiesOn
+        copiesOn = 0                                                         ! the Copies list away: the Changes list back
+      else
+        namesOn = 1 - namesOn                                                ! Changes <-> Names, in the same place
+      end
+      NamesMode()
+      RefreshPreview()
     of ?SortBtn
-      sortMode = 1 - sortMode                                                  ! toggle rule# <-> line#
+      sortMode = 1 - sortMode                                                ! toggle rule# <-> line#
       SortChanges()
     of ?PrevChg
       if ~records(ChgQ) then cycle.
-      x = choice(?ChangeList)                                                  ! 0 if the change list was never clicked
+      x = choice(?ChangeList)                                                ! 0 if the change list was never clicked
       if x > 1 then x -= 1 else x = 1.
       select(?ChangeList, x)
       GotoChange()
     of ?NextChg
       if ~records(ChgQ) then cycle.
       x = choice(?ChangeList)
-      if x < records(ChgQ) then x += 1 else x = records(ChgQ).                 ! x=0 -> 1 (first)
+      if x < records(ChgQ) then x += 1 else x = records(ChgQ).               ! x=0 -> 1 (first)
       select(?ChangeList, x)
       GotoChange()
-    of ?OpenBtn
-      LoadSourceFile()
+    of ?fndTxt      orof ?fndRep                                             ! the keyboard leaves a box of the find row
+      SciFindRead(0)
+    of ?fndPrevBtn
+      SciFindGo(-1)
+    of ?fndNextBtn
+      SciFindGo(1)
+    of ?fndCloseBtn
+      SciFindHide()
+    of ?fndRepBtn
+      SciRepl(0)
+    of ?fndAllBtn
+      SciRepl(1)
+    of ?ChgApplyBtn
+      ChgApply()
+    of ?SciBtn
+      SciToggle()
+    of ?SciWideBtn
+      SciWide()
+    of ?OpenBtn                                                              ! each of the three replaces the editor's text:
+      if SciMayClose() then LoadSourceFile().                                !   unsaved changes are asked about first
     of ?DemoBtn
-      SetDemo()
-      RefreshPreview()
+      if SciMayClose() then SetDemo() ; RefreshPreview().
     of ?PasteBtn
-      PasteSnippet()
+      if SciMayClose() then PasteSnippet().
     of ?SettingsBtn
+      SciTyped()                                                             ! text just typed reaches the preview first
       AlignSettings()
     of ?SaveBtn
+      SciTyped()                                                             ! text just typed reaches the preview first
       SaveProfile()
     of ?WbBtn
-      Workbench()                                                              ! modal - returns after Save/Cancel; Save already refreshed everything
+      SciTyped()                                                             ! text just typed reaches the preview first
+      Workbench()                                                            ! modal - returns after Save/Cancel; Save already refreshed everything
     of ?CloseBtn
+      if ~SciMayClose() then SciUnder() ; cycle.
       break
     end
     case event()
+    of EVENT:OpenWindow
+      if sciHas then SciSetup() ; Sci.SetHide(true) ; hide(?BeforeSci).      ! made, and out of sight until the button asks for it
+      AftSetup()                                                             ! the After view too
+    of SCEN_CHANGE
+      if field() = ?BeforeSci then 0{PROP:Timer} = 50.                       ! half a second after the last key
+    of EVENT:Timer
+      0{PROP:Timer} = 0
+      if sciJump then JumpToLine(sciJump) ; sciJump = 0.                     ! a Ctrl+click's jump
+      SciTyped()
+    of SCIEV:Click
+      if field() = ?BeforeSci and SciName(Sci) then SciClick(0).
+      if field() = ?AfterSci and SciName(Aft) then SciClick(1).              ! in the After view: the name through its source line
+    of SCN_UPDATEUI                                                          ! the caret first: a caret sync places both panes, and the
+      if field() = ?BeforeSci then SciCaret() ; SciScroll(1).                !   scroll it makes is then known, not passed on
+      if field() = ?AfterSci then AftCaret() ; SciScroll(2).
+    of SCEN_SETFOCUS                                                         ! the editor has the keyboard: it is the window's field too
+      if field() = ?BeforeSci then SciKeys().
+      if field() = ?AfterSci then AftKeys().
+    of EVENT:Selected
+      if field() = ?BeforeSci then SciFocus().
+      if field() = ?AfterSci then AftFocus().
+    ! the keys below come from every Scintilla control of the window: each acts on the editor only when the editor
+    !   sent it, so Ctrl+S in the After view never saves the editor's file
+    ! The After view is read-only: Ctrl+S there saves nothing and says so, Ctrl+F and F3 search the view, Ctrl+H
+    !   shows the find row without its Replace boxes, Alt+Left and Alt+Right go back and forward as in the editor
+    of SCIEV:Save
+      if field() = ?BeforeSci then SciSave().
+      if field() = ?AfterSci then 0{PROP:Text} = clip(sciTitle) & ' - the After pane is read-only: nothing is saved from it. Ctrl+S in the editor saves the source'.
+    of SCIEV:Back
+      if field() = ?BeforeSci or field() = ?AfterSci then SciBack(-1).
+    of SCIEV:Forward
+      if field() = ?BeforeSci or field() = ?AfterSci then SciBack(1).
+    of SCIEV:Find    orof SCIEV:Replace orof SCIEV:FindNext orof SCIEV:FindPrev
+      if field() = ?BeforeSci then fndIn = 1.
+      if field() = ?AfterSci then fndIn = 2.
+      if field() = ?BeforeSci or field() = ?AfterSci
+        case event()
+        of SCIEV:Find
+          SciFindShow(1)
+        of SCIEV:Replace
+          SciFindShow(2)
+        of SCIEV:FindNext
+          SciFindGo(1)
+        of SCIEV:FindPrev
+          SciFindGo(-1)
+        end
+      end
+    of SCIEV:Esc
+      if field() = ?BeforeSci or field() = ?AfterSci
+        if copiesOn and ~fndUp then copiesOn = 0 ; NamesMode().              ! the find row closes first, then the Copies list
+        SciFindHide()
+      end
+    of SCIEV:Copies
+      if field() = ?BeforeSci then SciCopies().
+    end
+    case event()
+    of EVENT:Notify
+      ViewerNote()
     of EVENT:AlertKey
       if field() = ?GrpList and keycode() = MouseLeft2
         ToggleCurrent()
       elsif field() = ?ChangeList and keycode() = MouseLeft2
         GotoChange()
+      elsif field() = ?ChangeList and keycode() = CtrlMouseLeft2
+        ChgApply()
+      elsif field() = ?NamesList and keycode() = MouseLeft2
+        GotoName(1)
+      elsif field() = ?CopiesList and keycode() = MouseLeft2
+        GotoCopy()
+      elsif field() >= ?fndPrompt and field() <= ?fndMsg                     ! Enter, F3, Shift+F3, Esc in the find row
+        SciFindKey()
       end
     of EVENT:NewSelection
       if field() = ?GrpList
         ShowDoc()
       elsif field() = ?ChangeList
         GotoChange()
+      elsif field() = ?NamesList
+        GotoName(0)
+      elsif field() = ?CopiesList
+        GotoCopy()
+      elsif field() = ?fndTxt or field() = ?fndRep                           ! IMM: a box of the find row, as it is typed in
+        SciFindRead(1)
+      elsif field() = ?nmFind                                                ! IMM: each key narrows the list
+        update(?nmFind)
+        BuildNames()
       ! ---- pane->pane click sync (DEBOUNCE approach) ----
       ! The echo of our own programmatic select() lands within a few centiseconds, so a
       ! CLOCK() debounce skips it (and any burst), which is what breaks the ping-pong.
       ! syncLock guards re-entrancy; SyncPanes must NOT test it.
       ! The progBef/progAft baseline stops a same-row no-op from re-syncing.
-      elsif field() = ?BeforeList                                              ! select a source line -> scroll After to its aligned line
+      elsif field() = ?BeforeList                                            ! select a source line -> scroll After to its aligned line
         if ~syncOn or syncLock or (clock() >= lastSync and clock() - lastSync < 5) then cycle. ! syncOn=0 -> pane sync OFF (usable, no loop). Flip syncOn to debug.
         syncLock = 1
         syncRow = choice(?BeforeList)
@@ -617,12 +1039,52 @@ dbg StringTheory                                                                
       ! have at startup and leaves dead grey down the right and along the bottom. All three are
       ! caught here, on purpose.
       ResizeControls()
+      if sciHas then Sci.TakeSized().
+      if aftHas then Aft.TakeSized().
     of EVENT:CloseWindow
+      if ~SciMayClose() then SciUnder() ; cycle.
       break
     end
+    ChgApplyShow()
+    ! Go to a procedure, Find in all files and the marks of the checks: their keys and events, after the window's own
+    VmEvent()
+    SciUnder()
   end
+  if helpHook then VsUnhook(helpHook) ; helpHook = 0.
+  VwEnd()
+  if vwThread
+    if ViewerUp() then post(EVENT:CloseWindow, , vwThread).
+    SaveUiPrefs()
+    vwWin = SciGetProp(W{PROP:Handle}, vwProp)                               ! the viewer's window, 1 while it is being made, 0 when there is none
+  end
+  if sciHas then Sci.Kill() ; Aft.Kill().                                    ! both together: the second Kill finds the window's procedure given back
   close(W)
+  ! the program ends when the viewer has closed. One deep in a Regex search closes when the search ends, which can be
+  ! never: after three seconds the program is ended without it. The viewer only reads, so nothing is lost
+  if vwWin > 1
+    loop 30 times
+      if ~SciIsWindow(vwWin) then break.
+      SciSleep(100)
+    end
+    if SciIsWindow(vwWin) then SciEndProcess(SciThisProcess(), 0).
+  end
   return
+
+! ====================================================================================
+! word pN of the command line. A blank ends a word unless it is inside quotes, and the quotes are taken off. A comma
+! is a character like any other: COMMAND(n) would end the word there, and a file name can hold one.
+! ------------------------------------------------------------------------------------
+CmdArg PROCEDURE(LONG pN)
+ln    StringTheory
+  code
+  ln.setValue(command())
+  ln.replaceByte(9, 32)                                                            ! a tab separates words too
+  ln.split(' ', '"', '"', , st:clip, st:left)
+  ln.removeLines()
+  if pN > ln.records() then return ''.
+  ln.setValueFromLine(pN)
+  ln.removeByte(34)                                                                ! remove all <double quote>
+  return ln.getValue()
 
 ! ====================================================================================
 LoadEverything PROCEDURE()
@@ -686,12 +1148,11 @@ biBad StringTheory ! BUILTIN lines naming a builtin the engine does not have - t
     end
   end
 
-  profLoaded = 0 ; profBad = 0
+  profLoaded = 0
   if exists(profFn.getValue())
     e = rl.ErrorCount()                                                            ! parse errors so far belong to the rules (+user) load
     rl.LoadStyleFile(profFn.getValue())
     if rl.ErrorCount() > e
-      profBad = 1
       ! profiles are machine-written convenience - a broken one must not brick
       ! startup, and its errors are not the rule file's. Report against the RIGHT
       ! file, then rebuild WITHOUT the profile layer - the same non-fatal treatment
@@ -809,7 +1270,7 @@ cut  StringTheory ! the line that ends a description cut to fit
     end
     if line._DataEnd > 6 and upper(line.valuePtr[1 : 6]) = 'GROUP '
       nm.setValue(line.valuePtr[7 : line._DataEnd])
-      p = nm.findByte(33)                           ! a trailing comment is no part of the name  ! <bang>
+      p = nm.findByte(33)                           ! a trailing comment is no part of the name  ! <bang>  ! '!'
       if p then nm.setLength(p - 1).
       p = nm.findByte(44)                           ! <comma>
       if p then nm.setLength(p - 1).
@@ -896,7 +1357,7 @@ sv   LONG,AUTO
   clear(DispQ)
   pq:state  = '   - '
   pq:name   = '(ungrouped rules)'
-  pq:choice = 'always on'
+  pq:choice = choose(~rl.ungroupedOff, 'always on', 'off in this style')
   pq:info   = '' & n
   pq:grpRow = 0
   add(DispQ)
@@ -1002,7 +1463,7 @@ i  LONG,AUTO
       end
       if ~docTxt then docTxt = clip(pq:name) & ': no description block above its GROUP line.'.
     elsif ~errorcode()
-      docTxt = 'Rules outside any GROUP - always active, not selectable.'
+      docTxt = choose(~rl.ungroupedOff, 'Rules outside any GROUP - always active, not selectable.', 'Rules outside any GROUP - off: this style begins with -* and runs only the groups it names.')
     end
   end
   display(?docTxt)
@@ -1026,6 +1487,7 @@ offG   BYTE,AUTO
 mems   StringTheory
   code
   mems.free()
+  if rl.ungroupedOff then mems.append('-*'). ! everything off first, the rules in no group too: what follows names what is on
   loop g = 1 to records(rl.groups)
     get(rl.groups, g)
     if rl.groups.choiceName
@@ -1047,9 +1509,13 @@ mems   StringTheory
       if win
         if mems._DataEnd then mems.append(', ').
         mems.append(clip(win))
-      elsif def
-        if mems._DataEnd then mems.append(', ').
-        mems.append('-' & clip(def))
+      elsif def and ~rl.ungroupedOff         ! none of them: each is named as off, so none comes on if the rule file moves the default
+        loop g2 = 1 to records(rl.groups)
+          get(rl.groups, g2)
+          if upper(rl.groups.choiceName) <> chcU or rl.groups.isUser then cycle.
+          if mems._DataEnd then mems.append(', ').
+          mems.append('-' & clip(rl.groups.name))
+        end
       end
     else
       nmG  = rl.groups.name
@@ -1058,7 +1524,7 @@ mems   StringTheory
       if selG
         if mems._DataEnd then mems.append(', ').
         mems.append(clip(nmG))
-      elsif ~offG ! off although the file default is on -> negate
+      elsif ~offG and ~rl.ungroupedOff       ! off although the file default is on -> negate
         if mems._DataEnd then mems.append(', ').
         mems.append('-' & clip(nmG))
       end
@@ -1132,6 +1598,7 @@ sBody StringTheory ! layer 3: the alignment settings written on the SETTINGS lin
   if ~WriteProfileLine(profNm, mems.getValue(), sBody.getValue()) then return. ! the failure box has already shown - do not reload, reselect and then claim success
   RefreshProfiles()
   rl.Lint()                                                                    ! re-validate the new profile against the groups
+  SciPlain()
   curStyle = profNm
   free(OvrQ)                                                                   ! the profile now IS the selection
   ApplyOverrides()
@@ -1191,6 +1658,16 @@ AlignSettings PROCEDURE()
   setBarV   = eng.cmtBarCmt    + 1
   setKeepV  = choose(~eng.cmtKeep, 2, 1)
   open(SetW)
+  SpinRoom(?setGapV, setGapV)
+  SpinRoom(?setLimitV, setLimitV)
+  SpinRoom(?setSlackV, setSlackV)
+  SpinRoom(?setOutV, setOutV)
+  SpinRoom(?setDeclV, setDeclV)
+  SpinRoom(?setWrapV, setWrapV)
+  SpinRoom(?setSplitV, setSplitV)
+  SpinRoom(?setReachV, setReachV)
+  SpinRoom(?setRunV, setRunV)
+  SpinRoom(?setWidthV, setWidthV)
   if setNeverV then disable(?setWidthV).
   accept
     case accepted()
@@ -1243,6 +1720,18 @@ AlignSettings PROCEDURE()
   end
   close(SetW)
   RefreshPreview()
+
+! ====================================================================================
+! SpinRoom - a profile may hold a number past the range of its box, or with more digits than the box shows. The box
+! pFeq is made to hold pV, so that it shows the number in force and not only its last digits.
+! ------------------------------------------------------------------------------------
+SpinRoom PROCEDURE(LONG pFeq, LONG pV)
+top   LONG,AUTO
+  code
+  top = pFeq{PROP:RangeHigh}
+  if pV <= top then return.
+  pFeq{PROP:RangeHigh} = pV
+  pFeq{PROP:Text} = '@n_9'
 
 ! ====================================================================================
 ! CaptureAlignDefaults - the engine's own alignment defaults, taken from the object before
@@ -1340,7 +1829,7 @@ AlignSwitches PROCEDURE(StringTheory pOut, StringTheory pNo)
 !
 ! A VALUE THE ENGINE REFUSES (cmtfloor=wide, width=30), or cmtwrap and cmtsplit given
 ! together, keeps its default here, and the box names it. A batch run under the same
-! profile stops on it instead (ruled 17 Sep 2026), so the box says that too - and that
+! profile stops on it instead, so the box says that too - and that
 ! Save profile writes what is shown, which leaves the refused value out.
 !
 ! What the style gives is kept (KeepStyleAlign) on both ways out, so the batch line shown
@@ -1368,7 +1857,7 @@ i     LONG,AUTO
   loop i = 1 to body.records()
     body.setValueFromLine(i)
     if ~body._DataEnd then cycle.
-    eqp = body.findByte(61)
+    eqp = body.findByte(61)                                                              ! '='
     if eqp < 2 then cycle.
     ! A KEY WITH NOTHING AFTER ITS = . The value slice below would run backwards, which is
     ! illegal, and the setting WAS asked for - so say so rather than drop it in silence.
@@ -1404,6 +1893,8 @@ i     LONG,AUTO
 ! is normally machine-written, one STYLE per line.) A line is tested as the profile
 ! loader reads it, a tab as a blank, so a hand-edited STYLE line with a tab after its
 ! keyword is still found and replaced, not kept beside the new one as a duplicate.
+! The new text is loaded on the scratch rules before it is saved: the file may have been given an error by hand
+! since it was read. A text that a batch run would refuse, or that does not give the profile back, is not saved.
 ! ------------------------------------------------------------------------------------
 WriteProfileLine PROCEDURE(STRING pName, STRING pMembers, <STRING pSettings>)
 i     LONG,AUTO
@@ -1414,17 +1905,12 @@ have  StringTheory
 nmU   STRING(vr:maxName),AUTO
 wU    STRING(vr:maxName),AUTO ! LineName: the name a saved line starts with, folded
 wP    LONG,AUTO
+chk   StringTheory            ! the name the new text is tried under
+why   StringTheory            ! what is wrong with it
+e     LONG,AUTO
   code
   nmU = upper(pName)
   wU = nmU ; do FoldW ; nmU = wU                                                    ! optimised, optimized, optimise and optimize are one name
-  ! A FILE SKIPPED AT STARTUP STILL HOLDS ITS ERROR. Writing this profile into it would copy the broken line too, and
-  ! the batch line printed for the new profile would name a file the batch run refuses.
-  if profBad and exists(profFn.getValue())
-    message(clip(profFn.getValue()) & ' was skipped when VitStyle started, because it has an error.' & |
-            '||Fix or delete that file and start VitStyle again; then save this profile.'            & |
-            '||Nothing has been saved.', 'VitStyle', ICON:Exclamation)
-    return 0
-  end
   ! A FILE THAT IS THERE BUT CANNOT BE READ MUST NOT BE OVERWRITTEN. What goes out below is
   ! what came in, plus this profile - so a read that failed leaves nothing to carry over, and
   ! the save would replace every profile already stored with just this one. Whether the file
@@ -1432,7 +1918,8 @@ wP    LONG,AUTO
   ! licenses a write. A file that is genuinely absent is the fresh-header case below, which is
   ! correct. A file held open by another program, or on a path that has gone away, is not.
   if exists(profFn.getValue())
-    if ~have.LoadFile(profFn.getValue()) and have.winErrorCode                      ! 0 bytes reads as false with no Windows error: empty, not unreadable
+    if ~have.LoadFile(profFn.getValue()) and                                        |
+       (have.winErrorCode or ~FileNoBytes(profFn.getValue()))                       ! 0 bytes is empty, not unreadable
       message('Could not read ' & clip(profFn.getValue()) & '||' & have.LastError           & |
               '||Nothing has been saved. Saving now would replace the profiles already in ' & |
               'that file with just this one.', 'VitStyle', ICON:Exclamation)
@@ -1475,7 +1962,40 @@ wP    LONG,AUTO
   outSt.append('STYLE ' & clip(pName) & ' = ' & clip(pMembers) & '<13,10>')
   if ~omitted(pSettings) and pSettings then outSt.append('SETTINGS ' & clip(pName) & ' ' & clip(pSettings) & '<13,10>'). ! layer 3: alignment settings
   outSt.append('LASTUSED ' & clip(pName) & '<13,10>')
-  if not outSt.SaveFile(profFn.getValue())
+  if ~line.LoadFile(rulesFn.getValue())                                             ! the new text cannot be tried without the rules
+    message('Could not read the rule file ' & clip(rulesFn.getValue()) & '||' & line.LastError &           |
+            '||Profile ' & clip(pName) & ' has not been saved, and your saved profiles are as they were.', |
+            'VitStyle', ICON:Exclamation)
+    return 0
+  end
+  chk.setValue(clip(profFn.getValue()) & '.chk')
+  if ~outSt.SaveFile(chk.getValue())
+    message('Could not save ' & clip(profFn.getValue()) & '||' & outSt.LastError, 'VitStyle', ICON:Exclamation)
+    remove(chk.getValue())
+    return 0
+  end
+  wbRl.LoadFile(rulesFn.getValue())
+  e = records(wbRl.issues)
+  wbRl.LoadStyleFile(chk.getValue())
+  remove(chk.getValue())
+  loop i = e + 1 to records(wbRl.issues)
+    get(wbRl.issues, i)
+    if wbRl.issues.sev = vr:sevError then why.setValue(wbRl.issues.msg,st:clip) ; break.
+  end
+  if ~why._DataEnd
+    i = wbRl.FindStyle(pName)
+    if i then get(wbRl.styles, i).
+    if ~i or ~wbRl.styles.isProfile
+      why.setValue('its last line ends in a bar, so the new profile would be read as part of that line')
+    end
+  end
+  if why._DataEnd
+    message(clip(profFn.getValue()) & ' has an error in it:||' & why.getValue()                         & |
+            '||Profile ' & clip(pName) & ' has not been saved, and the file is as it was. Your choices' & |
+            ' are still in the window: correct the file, then save again.', 'VitStyle', ICON:Exclamation)
+    return 0
+  end
+  if not SaveReplacing(outSt, profFn.getValue())
     message('Could not save ' & clip(profFn.getValue()) & '||' & outSt.LastError, 'VitStyle', ICON:Exclamation)
     return 0                                                                        ! callers must not proceed as if saved
   end
@@ -1528,15 +2048,28 @@ RefreshPreview PROCEDURE()
     ?BeforeList{PROP:Selected} = 0 ; ?AfterList{PROP:Selected} = 0
     progBef = 0 ; progAft = 0
     display(?BeforeList) ; display(?AfterList) ; display(?ChangeList)
+    if sciLoad then SciShow().            ! an empty source just loaded: the editor takes it too, and
+    SciMarks() ; BmMarks()                !   the marks of the text it held go
+    AftFill(srcBuf)                       ! the view emptied too: srcBuf is empty here
     ?AfterHdr{PROP:Text} = 'After (live)'
+    eng.xrefOut.free()                    ! the Names list and the Copies list of the text before go too
+    if namesOn then BuildNames().
+    free(CpQ) ; display(?CopiesList)
+    display(?fidelity)                    ! the badge names the file just loaded
     return
   end
-  logBuf.free()      ! TransformText APPENDS to the log (like TransformFile) - reset per preview run
+  logBuf.free()                           ! TransformText APPENDS to the log (like TransformFile) - reset per preview run
+  ! the Names list reads the cross-reference of the file shown
+  SciXref()
+  eng.xrefOut.free()
   eng.TransformText(srcBuf, outBuf, logBuf)
   BuildPreviewLists(srcBuf, outBuf, logBuf)
+  if namesOn then BuildNames().
+  if copiesOn then BuildCopies().
   ! the header counts the rows of the Changes list, layout rows included (BuildPreviewLists)
-  ?AfterHdr{PROP:Text} = 'After (live) - ' & records(ChgQ) & ' change(s)'
-  display(?fidelity) ! fidelity variable was set by the caller (SetDemo/LoadSourceFile/PasteSnippet)
+  ?AfterHdr{PROP:Text} = 'After (live) - ' & records(ChgQ) & ' change(s)' & choose(~chgLint, '', ', ' & chgLint & ' to check')
+  if layHid then ?AfterHdr{PROP:Text} = ?AfterHdr{PROP:Text} & ', ' & layHid & ' layout hidden'.
+  display(?fidelity)                      ! fidelity variable was set by the caller (SetDemo/LoadSourceFile/PasteSnippet)
 
 ! ====================================================================================
 ! Split before/after into per-line queues; align the panes line-by-line (aln/bln);
@@ -1547,16 +2080,10 @@ RefreshPreview PROCEDURE()
 BuildPreviewLists PROCEDURE(StringTheory pSrc, StringTheory pOut, StringTheory pLog)
 befS    StringTheory
 aftS    StringTheory
-logS    StringTheory
 line    StringTheory
 ! #Removed as not used: line2   StringTheory
 i       LONG,AUTO
 j       LONG,AUTO
-lnNo    LONG,AUTO
-ruleNo  LONG,AUTO
-chgRow  LONG,AUTO ! 1 = this log line describes a CHANGE, 0 = a note about one
-hdrW    LONG,AUTO ! how many words the header actually used - only those are stripped
-dw      LONG,AUTO ! header-strip loop
 mi      LONG,AUTO ! alignment: before index
 mj      LONG,AUTO ! alignment: after index
 mk      LONG,AUTO
@@ -1599,103 +2126,22 @@ ofs      LONG
        END
   code
   free(PvBefQ) ; free(PvAftQ) ; free(ChgQ)
+  chgLint = 0
+  layHid = 0
   befS.setValue(pSrc) ; befS.LineEndings(st:unix) ; befS.split('<10>')
   aftS.setValue(pOut) ; aftS.LineEndings(st:unix) ; aftS.split('<10>')
 
-  ! change list + changed-line set from the log ('rule N line L: before ==> after')
-  logS.setValue(pLog)
-  if debugIt then logS.SaveFile('logFile.txt').                      ! debug dump of the raw engine log - see debugIt
-  logS.LineEndings(st:unix)
-  logS.split('<10>',,,,st:clip,st:left)
-  loop i = 1 to logS.records()
-    line.setValue(logS.getLine(i))
-    line.split(' ')
-    line.RemoveLines()
-    ! A LINE WITH NO WORDS IS NOT A CHANGE. Every engine log line ends with <13,10>, so
-    ! splitting the whole log on <10> always yields one FINAL, EMPTY record - StringTheory.Split
-    ! adds empty pieces deliberately (AddLine banks a one-space entry with Lines.Empty set), and
-    ! pClip does not drop them. Before that record fell out because a row whose first word
-    ! was not 'rule' was dropped; now that such rows are KEPT - AutoCheck's ADD lines and the
-    ! hoist formats are real changes and were being hidden - the empty record became a row with
-    ! no line, no rule and no text, and `sort(ChgQ, +cq:ln, ...)` floated it to the TOP of the
-    ! list. Guard on the WORD COUNT, not on the first word: that drops blank lines only and
-    ! leaves every worded line, whatever it says, which is the point of guarding on the count.
-    if ~line.records() then cycle.
-
-    ! A CHANGE, OR ONLY A NOTE ABOUT ONE. The engine writes both into this one log with
-    ! nothing marking which is which, so the shape is all there is to go on. A change is
-    ! `rule <n> line <m>: ...`, `BUILTIN <Name> line <m>: ...`, one of AutoCheck's two
-    ! attribute lines, or a hoist line. A NOTE is the per-pass summary, a `kept`/`skipped`
-    ! count, a WARNING, an ERROR or the file header - and listing those as changes is what
-    ! put two `Line 0  Rule 0` rows ABOVE the real one on a pasted snippet, which has no
-    ! CODE statement and so makes UnusedVars log a skip on every pass.
-    ! A hoist line whose fourth word is REFUSED is a note too: the move was not made. So is
-    ! `BUILTIN <Name> line <m>: REFUSED - ...`, a change some builtin did not make.
-! A builtin that names the form first writes `BUILTIN <Name> line <m>: <form> REFUSED on ...`.
-    ! THE TEST IS THE SECOND WORD, and it fails SAFE - anything it cannot place is KEPT:
-    !   every note spells its builtin `<Name>:` with the colon attached, because the text
-    !   after it is prose about the file; every CHANGE spells it `<Name> line <m>:`, with
-    !   the colon on the NUMBER. No change form ends its second word with a colon, and a
-    !   `rule` line is never tested at all.
-    chgRow = 1
-    if lower(line.getline(1)) <> 'rule'
-      ruleNo = 0
-      if lower(line.getLine(1)) <> 'builtin' then chgRow = 0.        ! header, WARNING, ERROR, file summary
-      line.SetValueFromLine(2)
-      if line.EndsWith(':')                  then chgRow = 0.        ! BUILTIN <Name>: <prose about the file>
-      line.SetValueFromLine(3)
-      if line.StartsWith('(')                then chgRow = 0.        ! BUILTIN <Name> (<style>): <summary>
-      if upper(line.getValue()) = 'WHY'      then chgRow = 0.        ! BUILTIN AutoCheck WHY...  - a diagnostic
-      if upper(line.getLine(4)) = 'REFUSED' then chgRow = 0.         ! BUILTIN <Name> <form> REFUSED line m: - a move not made
-      if upper(line.getLine(5)) = 'REFUSED' then chgRow = 0.         ! BUILTIN <Name> line m: REFUSED - a change not made
-      if line.getLine(3) = 'line'                                    ! BUILTIN <Name> line m: <form> REFUSED on ... - why:
-        loop dw = 6 to line.records()                                !   a change not made, its form named first. Only the
-          if line.getLine(dw) = '-' then break.                      !   words before the ' - ' are read, as the reason
-          if line.getLine(dw) = 'REFUSED' then chgRow = 0.           !   after it is prose; the engine writes REFUSED in
-        end                                                          !   capitals, so a name spelt refused in the code
-      end                                                            !   is not taken for it
-    else
-      ruleNo = line.getLine(2)
-    end
-
-    hdrW = 0
-    if line.getLine(3) = 'line'
-      line.setValueFromLine(4)
-      if line.EndsWith('#') then line.AdjustLength(-1).
-      lnNo = line.getValue()
-      hdrW = 4                                                       ! `rule n line m:` / `BUILTIN Name line m:`
-    else
-      lnNo = 0
-      loop dw = 3 to line.records() - 1
-        if line.getLine(dw) <> 'line' then cycle.
-        line.setValueFromLine(dw + 1)
-        if line.endsWith(':') then line.adjustLength(-1).
-        if line._DataEnd and line.isAllDigits() then lnNo = line.getValue().
-        break
-      end
-    end
-
-    if ~chgRow then cycle.
-
-    ! a row whose third word is not 'line' - AutoCheck's ADD lines, the END-hoist
-    ! formats - must NOT be dropped here: the list would show fewer changes than the header
-    ! counted, and the ones it hid would be real. Their line number is the one after a later
-    ! word `line` (AutoCheck writes it after the variable's name), so the layout rows below see
-    ! the line as covered. A row with none is kept with no line number; the
-    ! click handler already returns on ~cq:ln, so such a row simply does not navigate.
+  ! THE CHANGE LIST. The engine lists every change as it writes it to the log, and says itself
+  ! which rows are changes, so nothing here reads the wording of a log line: a refusal, a note
+  ! and a summary are never listed, and a change is listed however its row is spelt.
+  if debugIt then pLog.SaveFile('logFile.txt').                      ! debug dump of the raw engine log - see debugIt
+  loop i = 1 to records(eng.tk.logRows)
+    get(eng.tk.logRows, i)
     clear(ChgQ)
-    cq:ln   = lnNo
-    cq:rule = ruleNo
-    ! STRIP ONLY THE WORDS THE HEADER ACTUALLY USED. This deleted four unconditionally,
-    ! which is right for `rule n line m:` and wrong for everything else - on a line that
-    ! does not carry that header it ate four words of real text, which is why such a row
-    ! read as a sentence starting in the middle. hdrW is 0 when no header was recognised,
-    ! and the whole line is then kept as its own description.
-    loop dw = hdrW to 1 by -1
-      line.deleteLine(dw)
-    end
-    line.join(' ')
-    cq:desc = line.getValue()                                        ! text after the ':', or the whole line
+    cq:ln   = eng.tk.logRows.ln
+    cq:rule = eng.tk.logRows.rule
+    cq:desc = eng.tk.logRows.txt
+    if eng.tk.logRows.lint then cq:desc = 'To check - ' & eng.tk.logRows.txt ; chgLint += 1. ! a check's finding: a comment was added, no code changed
     add(ChgQ)
   end
 
@@ -1976,22 +2422,27 @@ ofs      LONG
   loop i = 1 to records(PvBefQ)
     get(PvBefQ, i)
     if bq:aln < 1 or bq:aln > nA then cycle.
-    if befS.getLine(i) <> aftS.getLine(bq:aln)
+    ! (a line that differs only by blanks on its end compares equal: the lengths too)
+    if len(befS.getLine(i)) <> len(aftS.getLine(bq:aln)) or befS.getLine(i) <> aftS.getLine(bq:aln)
       bq:txt[1] = '>'
       put(PvBefQ)
       get(PvAftQ, bq:aln)
-      aq:txt[1] = '>'
-      put(PvAftQ)
+      if ~errorcode() and aq:bln = i                                 ! its own After row - not one a line that went was only carried to
+        aq:txt[1] = '>'
+        put(PvAftQ)
+      end
     end
   end
   loop i = 1 to records(PvAftQ)
     get(PvAftQ, i)
     if aq:txt[1] = '>' or aq:bln < 1 or aq:bln > nB then cycle.
-    if aftS.getLine(i) <> befS.getLine(aq:bln)
+    if len(aftS.getLine(i)) <> len(befS.getLine(aq:bln)) or aftS.getLine(i) <> befS.getLine(aq:bln)
       aq:txt[1] = '>'
       put(PvAftQ)
     end
   end
+
+  if hideLay then HideLayout(befS, aftS).
 
 ! ZEBRA colour pass: one colour per TRANSFORMATION -
 ! groups are keyed by the CORRESPONDENCE POINTER, not by contiguity. Before side:
@@ -2056,11 +2507,11 @@ ofs      LONG
   i = 1
   loop while i <= records(PvBefQ)
     get(PvBefQ, i)
-    if bq:txt[1] <> '>' then i += 1 ; cycle.
+    if bq:txt[1] <> '>' and ~bq:lay then i += 1 ; cycle.
     j = i                                                            ! the run of changed lines is i to j
     loop while j < records(PvBefQ)
       get(PvBefQ, j + 1)
-      if bq:txt[1] <> '>' then break.
+      if bq:txt[1] <> '>' and ~bq:lay then break.
       j += 1
     end
     found = 0
@@ -2070,6 +2521,8 @@ ofs      LONG
     end
     if ~found
       loop mk = i to j
+        get(PvBefQ, mk)
+        if bq:lay then cycle.
         clear(ChgQ)
         cq:ln   = mk
         cq:rule = 0
@@ -2078,6 +2531,17 @@ ofs      LONG
       end
     end
     i = j + 1
+  end
+
+  ! Reindent lists each line it moved: a row of a line that is hidden goes too
+  if layHid
+    loop mk = records(ChgQ) to 1 by -1
+      get(ChgQ, mk)
+      if cq:rule or cq:desc[1 : 9] <> 'Reindent:' then cycle.
+      if cq:ln < 1 or cq:ln > records(PvBefQ) then cycle.
+      get(PvBefQ, cq:ln)
+      if bq:lay then delete(ChgQ).
+    end
   end
 
 ! No line-number remapping here: the engine emits every change-log line number in
@@ -2092,7 +2556,624 @@ ofs      LONG
     ?AfterList{PROP:Selected} = 1 ; progAft = 1
   end
   display(?BeforeList) ; display(?AfterList) ; display(?ChangeList)
+  AftFill(pOut)                                                      ! before SciDecls, whose caret sync puts the view on its line
+  SciDecls()
+  SciMarks()
+  BmMarks()
 
+
+! ====================================================================================
+! HIDE LAYOUT CHANGES. Takes the mark off every changed line that says the same as before, only spaced or broken over
+! lines another way. What a line says is compared, not what the log lists, so a real change is never hidden: a line
+! with any other difference keeps its mark. pB and pA are the two texts by lines. bq:lay marks the Before lines hidden,
+! and layHid counts them.
+! ------------------------------------------------------------------------------------
+HideLayout PROCEDURE(StringTheory pB, StringTheory pA)
+nB    LONG,AUTO
+nA    LONG,AUTO
+i     LONG,AUTO
+k     LONG,AUTO
+b1    LONG,AUTO
+b2    LONG,AUTO
+a1    LONG,AUTO
+a2    LONG,AUTO
+top   LONG,AUTO
+marks LONG,AUTO
+moved BYTE,AUTO
+  code
+  nB = records(PvBefQ)
+  nA = records(PvAftQ)
+  ! ---- a line and the one After line that is the same line. A comment put in above it keeps its own mark, and the
+  !      mark of the Before line, which stands for both
+  loop i = 1 to nB
+    get(PvBefQ, i)
+    if bq:txt[1] <> '>' or bq:aln < 1 then cycle.
+    loop k = bq:aln to nA
+      get(PvAftQ, k)
+      if aq:bln <> i then break.
+      if aq:txt[1] <> '>' then cycle.
+      if ~LaySame(pB, i, i, pA, k, k) then cycle.
+      aq:txt[1] = ' '
+      put(PvAftQ)
+      layHid += 1
+      if k = bq:aln
+        bq:txt[1] = ' '
+        bq:lay = 1
+        put(PvBefQ)
+      end
+      break
+    end
+  end
+  ! ---- then the lines that were broken or joined: each group of lines that go together, compared whole
+  b1 = 1
+  a1 = 1
+  loop while b1 <= nB
+    b2 = b1
+    a2 = a1 - 1
+    loop
+      moved = 0
+      loop while a2 < nA
+        get(PvAftQ, a2 + 1)
+        if aq:bln > b2 then break.
+        a2 += 1
+        moved = 1
+      end
+      loop while b2 < nB
+        get(PvBefQ, b2 + 1)
+        if bq:aln > a2 then break.
+        b2 += 1
+        moved = 1
+      end
+      if ~moved then break.
+    end
+    if b2 > b1 or a2 <> a1
+      marks = 0
+      loop i = b1 to b2
+        get(PvBefQ, i)
+        if bq:txt[1] = '>' then marks += 1.
+      end
+      top = marks
+      loop k = a1 to a2
+        get(PvAftQ, k)
+        if aq:txt[1] = '>' then marks += 1.
+      end
+      if marks and LaySame(pB, b1, b2, pA, a1, a2)
+        layHid += choose(~top, 1, top)
+        loop i = b1 to b2
+          get(PvBefQ, i)
+          if bq:txt[1] <> '>' then cycle.
+          bq:txt[1] = ' '
+          bq:lay = 1
+          put(PvBefQ)
+        end
+        loop k = a1 to a2
+          get(PvAftQ, k)
+          if aq:txt[1] <> '>' then cycle.
+          aq:txt[1] = ' '
+          put(PvAftQ)
+        end
+      end
+    end
+    b1 = b2 + 1
+    a1 = a2 + 1
+  end
+
+! ------------------------------------------------------------------------------------
+! 1 = lines pB1 to pB2 of pB and lines pA1 to pA2 of pA hold the same code and the same comments, layout apart
+LaySame PROCEDURE(StringTheory pB, LONG pB1, LONG pB2, StringTheory pA, LONG pA1, LONG pA2)
+cdB   StringTheory
+cmB   StringTheory
+cdA   StringTheory
+cmA   StringTheory
+  code
+  LayFlat(pB, pB1, pB2, cdB, cmB)
+  LayFlat(pA, pA1, pA2, cdA, cmA)
+  if cdB._DataEnd <> cdA._DataEnd or cmB._DataEnd <> cmA._DataEnd then return 0.
+  if cdB._DataEnd and ~cdB.equals(cdA, st:clip) then return 0.
+  if cmB._DataEnd and ~cmB.equals(cmA, st:clip) then return 0.
+  return 1
+
+! ------------------------------------------------------------------------------------
+! lines pFrom to pTo without their layout: the code into pCode, the text of the comments into pCmt. Blanks inside a
+! literal are kept. Elsewhere they go, but for one between two words. A line carried on with a bar is one line. A line
+! that begins in column 1 is not the same as one that does not: that is where a label stands.
+LayFlat PROCEDURE(StringTheory pT, LONG pFrom, LONG pTo, StringTheory pCode, StringTheory pCmt)
+ln    StringTheory
+L     LONG,AUTO
+xc    LONG,AUTO
+c     STRING(1),AUTO
+inQ   BYTE,AUTO
+inC   BYTE,AUTO ! 1 = in the comment, or after the bar
+gap   BYTE,AUTO
+any   BYTE,AUTO ! 1 = the line has code
+cont  BYTE      ! 1 = the line above ends with a bar
+bar   BYTE,AUTO
+  code
+  loop L = pFrom to pTo
+    ln.setValue(pT.getLine(L))
+    inQ = 0
+    inC = 0
+    any = 0
+    bar = 0
+    gap = cont
+    loop xc = 1 to ln._DataEnd
+      c = ln.valuePtr[xc]
+      if ~inQ and (c = ' ' or c = '<9>') then gap = 1 ; cycle.
+      if inC
+        if c <> '!' then pCmt.append(c).
+        cycle
+      end
+      if ~inQ and (c = '!' or c = '|')
+        inC = 1
+        if c = '|' then bar = 1.
+        cycle
+      end
+      if ~any
+        any = 1
+        if ~cont then pCode.append(choose(xc > 1, '<10,2>', '<10,1>')).
+      end
+      if gap and ~inQ and pCode._DataEnd
+        if LayWord(pCode.valuePtr[pCode._DataEnd]) and LayWord(c) then pCode.append(' ').
+      end
+      gap = 0
+      pCode.append(c)
+      if c = '''' then inQ = 1 - inQ.
+    end
+    if any or bar then cont = bar.
+  end
+
+! a character of a name or a number
+LayWord PROCEDURE(STRING pC)
+  code
+  case val(upper(pC))
+  of 48 to 58 orof 65 to 90 orof 95 ! '0' to ':' orof 'A' to 'Z' orof '_'
+    return 1
+  end
+  return 0
+
+! ====================================================================================
+! APPLY THIS CHANGE. With the editor up, the change picked in the Changes list is written into the editor's text,
+! and nothing else, as one step that Ctrl+Z takes back. The preview then runs again, as after typing, and the change
+! leaves the list because the text now has it. The Apply this button by the list, Alt+Y, or Ctrl and a double-click
+! on the row.
+! The list keeps no text of a change, so the change is made again, alone, on the workbench's scratch engine under
+! the selection in force. Three runs over the editor's text:
+!   1. nothing chosen at all (--only= of an id no rule has): what every run does whatever is chosen - spaces taken
+!      off the end of a line, a long line split
+!   2. the row's rule or built-in alone (--only=): the lines it changes beyond what run 1 does are its changes. The
+!      row's change is the one of them on the row's line, in the row's words; its lines are the changed lines there,
+!      from its own line down to the line before the next change listed, and the lines above it as well when it is
+!      the first. Run 1 must leave those lines exactly as they are, or what it does would be written with the change.
+!   3. the rule alone again, on the text with just those lines replaced: it must come to the same text as run 2, with
+!      one change fewer. So nothing but the one change was taken, and all of it.
+! Whenever one of these fails, a box says why and nothing is written.
+! ------------------------------------------------------------------------------------
+ChgApply PROCEDURE()
+befS    StringTheory
+aftS    StringTheory
+aft0S   StringTheory
+rep     StringTheory
+cur     StringTheory
+lg      StringTheory
+res     StringTheory
+resE    StringTheory
+inp     StringTheory
+why     STRING(300)
+rowDesc STRING(255),AUTO
+dsc     STRING(255),AUTO
+nm      STRING(vr:maxName),AUTO
+eol     CSTRING(3),AUTO
+r       LONG,AUTO
+ln      LONG,AUTO
+rowRule LONG,AUTO
+rid     LONG,AUTO
+only    LONG,AUTO
+mapIt   BYTE,AUTO
+good    BYTE,AUTO
+n       LONG,AUTO
+i       LONG,AUTO
+a       LONG,AUTO
+b       LONG,AUTO
+k       LONG,AUTO
+m       LONG,AUTO
+s       LONG,AUTO
+prev    LONG,AUTO
+hits    LONG,AUTO
+hit1    BYTE,AUTO
+nRows   LONG,AUTO
+pcs     LONG,AUTO
+ps      LONG,AUTO
+pe      LONG,AUTO
+top     LONG,AUTO
+! one row per line of the editor's text. For the run in hand: how many lines of its result came from the line, and
+! the first of them. Kept from run 1: the same two, and 1 when it gave the line back exactly. From run 2: 1 when it
+! gave the line exactly as run 1 did - the rule did not touch it.
+LnQ     QUEUE
+nOut      LONG
+fRow      LONG
+n0        LONG
+f0        LONG
+same0     BYTE
+kept      BYTE
+        END
+! one row per line of the result of the run in hand (with mapIt): the line of the editor's text it is counted for -
+! the engine's line map, but a comment put in above a line counted for that line, not the one before it
+RmQ     QUEUE
+sl        LONG
+        END
+! #Removed as not used: cmtL    StringTheory
+  code
+  if ~sciOn or ~Sci.GetWindowHandle()
+    if sciHas then message('Apply this change writes into the editor. Press Edit source first, then pick the change.', 'VitStyle', ICON:Asterisk).
+    return
+  end
+  why = ''
+  do ApTake
+  setcursor()
+  if why then message(clip(why), 'VitStyle - Apply this change', ICON:Asterisk).
+
+! ---- the change found, made alone, checked and written; or why, and nothing written
+ApTake routine
+  if namesOn or copiesOn or fiaOn
+    why = 'Apply this change takes a row of the Changes list, and another list is in its place. Bring the Changes ' & |
+          'list back - the Changes button, or Esc in the list of lines found - then pick the change.'
+    exit
+  end
+  if Sci.GetReadOnly()
+    why = 'The editor is read-only: nothing can be written into it.'
+    exit
+  end
+  ! typing the preview has not seen yet: the list is brought up to date first, and the row may now be another change
+  SciTextOf(Sci, cur)
+  if cur._DataEnd <> Sci.GetLength()
+    why = 'The text holds a NUL byte - a character of value 0. Nothing can be applied until it is taken out.'
+    exit
+  end
+  if cur._DataEnd <> srcBuf._DataEnd or (cur._DataEnd and ~cur.equals(srcBuf, st:clip))
+    0{PROP:Timer} = 0
+    SciTyped()
+    why = 'The Changes list has just been brought up to date with what you typed. Pick the change again.'
+    exit
+  end
+  r = choice(?ChangeList)
+  if r < 1 or r > records(ChgQ)
+    why = 'Pick a change in the Changes list first.'
+    exit
+  end
+  get(ChgQ, r)
+  if errorcode() then why = 'Pick a change in the Changes list first.' ; exit.
+  ln = cq:ln
+  rowRule = cq:rule
+  rowDesc = cq:desc
+  if ~rowRule and rowDesc[1 : 8] = 'layout: '
+    why = 'This row is layout: lining up or tidying lines, which is done to many lines together. It cannot be applied on its own.'
+    exit
+  end
+  befS.setValue(srcBuf)
+  befS.LineEndings(st:unix)
+  befS.split('<10>')
+  n = befS.records()
+  if ln < 1 or ln > n
+    why = 'This change names no line of the text, so it cannot be applied on its own.'
+    exit
+  end
+  if n <> Sci.GetLineCount()
+    why = 'The lines of the editor and of the preview do not agree, so nothing was written.'
+    exit
+  end
+  rid = rowRule
+  if ~rid
+    ! a built-in's row begins with its name, after 'To check - ' for a check's finding
+    i = choose(rowDesc[1 : 11] = 'To check - ', 12, 1)
+    k = befS.findByte(58, i,, rowDesc)                                                         ! <colon>
+    if k <= i
+      why = 'VitStyle cannot tell which built-in made this change, so it cannot be applied on its own.'
+      exit
+    end
+    nm = rowDesc[i : k - 1]
+    do ApBuiltin
+    if why then exit.
+  end
+  setcursor(CURSOR:Wait)
+  free(LnQ)
+  loop i = 1 to n
+    clear(LnQ)
+    add(LnQ)
+  end
+  inp.setValue(srcBuf)
+  mapIt = 1
+  ! run 1: nothing chosen at all
+  only = -1
+  do ApRun
+  if ~good
+    why = 'VitStyle cannot tell which lines this change is on, so it cannot be applied on its own.'
+    exit
+  end
+  aft0S.setValue(res)
+  aft0S.LineEndings(st:unix)
+  aft0S.split('<10>')
+  loop i = 1 to n
+    get(LnQ, i)
+    LnQ.n0 = LnQ.nOut
+    LnQ.f0 = LnQ.fRow
+    LnQ.same0 = 0
+    ! compared with the length too: '=' takes no notice of spaces at the end
+    if LnQ.nOut = 1
+      if len(aft0S.getLine(LnQ.fRow)) = len(befS.getLine(i)) and aft0S.getLine(LnQ.fRow) = befS.getLine(i) then LnQ.same0 = 1.
+    end
+    put(LnQ)
+  end
+  ! run 2: the rule or built-in alone
+  only = rid
+  do ApRun
+  if ~good
+    why = 'VitStyle cannot tell which lines this change is on, so it cannot be applied on its own.'
+    exit
+  end
+  resE.setValue(res)
+  nRows = records(wbEng.tk.logRows)
+  loop i = 1 to n
+    get(LnQ, i)
+    LnQ.kept = 0
+    if LnQ.nOut = 1 and LnQ.n0 = 1
+      if len(aftS.getLine(LnQ.fRow)) = len(aft0S.getLine(LnQ.f0)) and aftS.getLine(LnQ.fRow) = aft0S.getLine(LnQ.f0) then LnQ.kept = 1.
+    end
+    put(LnQ)
+  end
+  ! the row's change among the run's: on the row's line, by its rule, in the row's words - and the only one there
+  hits = 0
+  hit1 = 0
+  loop i = 1 to records(wbEng.tk.logRows)
+    get(wbEng.tk.logRows, i)
+    if wbEng.tk.logRows.ln <> ln then cycle.
+    hits += 1
+    dsc = wbEng.tk.logRows.txt
+    if wbEng.tk.logRows.lint then dsc = 'To check - ' & wbEng.tk.logRows.txt.
+    if wbEng.tk.logRows.rule = rowRule and dsc = rowDesc then hit1 = 1.
+  end
+  if ~hit1
+    why = 'On its own, this change is not made here, or not in these words: other changes come first on these lines. Apply those first.'
+    exit
+  end
+  if hits > 1
+    why = 'This line takes more than one change of the same kind, so this one cannot be applied on its own.'
+    exit
+  end
+  ! the lines the rule changed at the row's line - or just above it, where it put a line in above the row's line
+  a = 0
+  get(LnQ, ln)
+  if ~LnQ.kept
+    a = ln
+  elsif ln > 1
+    get(LnQ, ln - 1)
+    if ~LnQ.kept then a = ln - 1.
+  end
+  if ~a
+    why = 'On its own, this change is not made at this line: it needs another change first. Apply that one first.'
+    exit
+  end
+  b = a
+  loop while a > 1
+    get(LnQ, a - 1)
+    if LnQ.kept then break.
+    a -= 1
+  end
+  loop while b < n
+    get(LnQ, b + 1)
+    if LnQ.kept then break.
+    b += 1
+  end
+  if b < ln then b = ln.
+  ! a change listed on those lines above the row's line has the lines down to the row's line; one listed below it
+  ! has its own line and those after it
+  loop i = 1 to records(wbEng.tk.logRows)
+    get(wbEng.tk.logRows, i)
+    s = wbEng.tk.logRows.ln
+    if s > ln and s <= b then b = s - 1.
+    if s < ln and s >= a then a = ln.
+  end
+  ! run 1 must have left those lines as they are
+  loop i = a to b
+    get(LnQ, i)
+    if ~LnQ.same0
+      why = 'These lines are also tidied by every run - spaces taken off the end of a line, or a long line split - ' & |
+            'and that cannot be told apart from this change. It cannot be applied on its own.'
+      exit
+    end
+  end
+  ! run 2's lines that came from lines a to b, k to m; none when the change takes the lines out
+  k = 0
+  m = 0
+  loop i = 1 to records(RmQ)
+    get(RmQ, i)
+    if RmQ.sl < a or RmQ.sl > b then cycle.
+    if ~k then k = i.
+    m = i
+  end
+  case Sci.GetEOLMode()
+  of SC_EOL_LF
+    eol = '<10>'
+  of SC_EOL_CR
+    eol = '<13>'
+  else
+    eol = '<13,10>'
+  end
+  rep.free()
+  if k
+    loop i = k to m
+      if i > k then rep.append(eol).
+      rep.append(aftS.getLine(i))
+    end
+  end
+  ! run 3: the text with lines a to b replaced, which the rule alone must take on to run 2's text, one change fewer
+  inp.free()
+  pcs = 0
+  loop i = 1 to a - 1
+    if pcs then inp.append('<13,10>').
+    inp.append(befS.getLine(i))
+    pcs += 1
+  end
+  if k
+    loop i = k to m
+      if pcs then inp.append('<13,10>').
+      inp.append(aftS.getLine(i))
+      pcs += 1
+    end
+  end
+  loop i = b + 1 to n
+    if pcs then inp.append('<13,10>').
+    inp.append(befS.getLine(i))
+    pcs += 1
+  end
+  mapIt = 0
+  do ApRun
+  if records(wbEng.tk.logRows) <> nRows - 1 or res._DataEnd <> resE._DataEnd or (res._DataEnd and ~res.equals(resE, st:clip))
+    why = 'This change cannot be taken apart from the changes next to it, so it cannot be applied on its own.'
+    exit
+  end
+  ! from the start of line a to the end of line b, whose own line end stays; lines taken out take one line end with them
+  ps = Sci.PositionFromLine(a - 1)
+  pe = Sci.GetLineEndPosition(b - 1)
+  if ~k
+    if b < n
+      pe = Sci.PositionFromLine(b)
+    elsif a > 1
+      ps = Sci.GetLineEndPosition(a - 2)
+    end
+  end
+  top = Sci.GetFirstVisibleLine()
+  Sci.BeginUndoAction()
+  Sci.SetTargetStart(ps)
+  Sci.SetTargetEnd(pe)
+  SciPutTarget(rep)
+  Sci.EndUndoAction()
+  Sci.GotoLine(a - 1)
+  Sci.SetFirstVisibleLine(top)
+  setcursor()
+  ! the preview runs again at once, as after typing; the same row number is picked, so the next press takes the next change
+  0{PROP:Timer} = 0
+  SciTyped()
+  if r > records(ChgQ) then r = records(ChgQ).
+  if r then ?ChangeList{PROP:Selected} = r.
+
+! ---- the one BUILTIN line of that name in the selection, by its id; none, or more than one, cannot be told
+ApBuiltin routine
+  hits = 0
+  loop i = 1 to records(rl.rules)
+    get(rl.rules, i)
+    if rl.rules.kind <> vr:kindBuiltin then cycle.
+    if upper(rl.rules.builtinName) <> upper(nm) then cycle.
+    if rl.rules.groupId
+      get(rl.groups, rl.rules.groupId)
+      if errorcode() then cycle.
+      if ~rl.groups.selected then cycle.
+    elsif rl.ungroupedOff
+      cycle
+    end
+    hits += 1
+    rid = rl.rules.ruleId
+  end
+  if hits <> 1
+    why = 'VitStyle cannot tell which built-in made this change, so it cannot be applied on its own.'
+  end
+
+! ---- one run over inp with only rule `only` (-1: none at all). The onlyId goes back to 0 at once: the workbench's
+!      Test runs on the same engine and must run every rule. With mapIt, the result by lines in aftS, and for each
+!      line of the editor's text in LnQ, how many result lines came from it and the first of them - or good 0 when
+!      the engine's line map cannot say
+ApRun routine
+  wbEng.Init(rl)
+  wbEng.progressFn = ''
+  AlignToScratch()
+  wbEng.previewFile = eng.previewFile
+  wbEng.xref = 0
+  wbEng.onlyId = only
+  lg.free()
+  wbEng.TransformText(inp, res, lg)
+  wbEng.onlyId = 0
+  wbEng.previewFile = ''
+  if ~mapIt then exit.
+  aftS.setValue(res)
+  aftS.LineEndings(st:unix)
+  aftS.split('<10>')
+  loop i = 1 to n
+    get(LnQ, i)
+    LnQ.nOut = 0
+    LnQ.fRow = 0
+    put(LnQ)
+  end
+  good = choose(records(wbEng.tk.lineMap) = aftS.records())
+  if ~good then exit.
+  ! the line map: for each result line, the line it came from. A line put in above a line is in the map as the line
+  ! before's; one that holds only a comment, and is not the first line its source line gives, is counted for the
+  ! line the result goes on to below it - so a check's comment goes with its own statement. Up from the end: the
+  ! line below is counted already, the line above not yet
+  free(RmQ)
+  loop i = 1 to aftS.records()
+    get(wbEng.tk.lineMap, i)
+    RmQ.sl = wbEng.tk.lineMap.srcLn
+    add(RmQ)
+  end
+  loop i = aftS.records() - 1 to 2 by -1
+    get(RmQ, i - 1)
+    prev = RmQ.sl
+    get(RmQ, i + 1)
+    s = RmQ.sl
+    get(RmQ, i)
+    if RmQ.sl <> prev or s <= RmQ.sl then cycle.
+    aftS.setValueFromLine(i)
+    aftS.Trim(' <9>')
+    if ~aftS._DataEnd or aftS.valuePtr[1] <> '!' then cycle.
+    RmQ.sl = s
+    put(RmQ)
+  end
+  ! never going back
+  prev = 1
+  loop i = 1 to aftS.records()
+    get(RmQ, i)
+    s = RmQ.sl
+    if s < prev or s > n then good = 0 ; exit.
+    prev = s
+    get(LnQ, s)
+    LnQ.nOut += 1
+    if LnQ.nOut = 1 then LnQ.fRow = i.
+    put(LnQ)
+  end
+
+! ------------------------------------------------------------------------------------
+! the Apply this button shows while the editor is up and the Changes list - not the Names list, the Copies list or
+! the lines found - is in its place.
+! Asked after every event; the row is laid out again only when the answer changes.
+ChgApplyShow PROCEDURE()
+upNow   BYTE,STATIC
+  code
+  if sciOn and ~namesOn and ~copiesOn and ~fiaOn
+    if upNow then return.
+    upNow = 1
+    unhide(?ChgApplyBtn)
+  else
+    if ~upNow then return.
+    upNow = 0
+    hide(?ChgApplyBtn)
+  end
+  ResizeControls()
+
+! ------------------------------------------------------------------------------------
+! the Apply this button at the left end of the Changes list's row of buttons, and while it shows, the prompt moved
+! along to make room for it - cut to 'Changes:' when its long form would run into the buttons on the right. Called at
+! the end of ResizeControls, which has just placed the rest of the row.
+ChgApplyPlace PROCEDURE()
+cx   LONG,AUTO
+  code
+  ?ChgApplyBtn{PROP:Width} = choose(shortCap = 1, 30, 46)
+  ?ChgApplyBtn{PROP:Text} = choose(shortCap = 1, 'Appl&y', 'Appl&y this')
+  cx = ?ChangeList{PROP:Xpos}
+  ?ChgApplyBtn{PROP:Xpos} = cx
+  ?ChgApplyBtn{PROP:Ypos} = ?ChangeList{PROP:Ypos} - 17
+  if ~sciOn or namesOn or copiesOn or fiaOn then return.
+  cx += ?ChgApplyBtn{PROP:Width} + 4
+  ?ChangesHdr{PROP:Xpos} = cx
+  if ?NamesBtn{PROP:Xpos} - 4 - cx < 100 then ?ChangesHdr{PROP:Text} = 'Changes:'.
 
 ! ====================================================================================
 ! sort the change list by rule# (default) or line#, and label the toggle button.
@@ -2130,7 +3211,7 @@ winW    LONG,AUTO
 winH    LONG,AUTO
 rX      LONG,AUTO
 rW      LONG,AUTO
-topY    LONG(32)
+topY    LONG(34)
 chH     LONG(78)
 chY     LONG,AUTO
 listH   LONG,AUTO
@@ -2141,13 +3222,19 @@ bw1     LONG,AUTO ! button widths, scaled
 bw2     LONG,AUTO
 bw3     LONG,AUTO
 bw4     LONG,AUTO
+bw0     LONG,AUTO ! the Names button
 grpH    LONG,AUTO
 effH    LONG,AUTO
+fH      LONG,AUTO ! the find row: its height,
+fY      LONG,AUTO !   the top of the row being placed
+eW      LONG,AUTO !   and the width of its two boxes
+fW      LONG,AUTO !   the width the row has
   code
   winW = 0{PROP:Width}
   winH = 0{PROP:Height}
   if winW < 300 or winH < 200 then return.    ! too small to reflow sensibly
   rX = 262
+  if sciWide = 2 then rX = 6.
   rW = winW - rX - 6
   if rW < 120 then return.
   chY   = winH - chH - 6
@@ -2160,33 +3247,40 @@ effH    LONG,AUTO
   listH = chY - 20 - topY
   if listH < 40 then listH = 40.
   halfW = (rW - 6) / 2
+  if sciWide then halfW = rW.
   ! before pane
   ?BeforeList{PROP:Xpos} = rX ; ?BeforeList{PROP:Ypos} = topY
   ?BeforeList{PROP:Width} = halfW ; ?BeforeList{PROP:Height} = listH
+  ?BeforeSci{PROP:Xpos} = rX ; ?BeforeSci{PROP:Ypos} = topY ; ?BeforeSci{PROP:Width} = halfW ; ?BeforeSci{PROP:Height} = listH
+  do FindRow
   ?BeforeList{PROPLIST:Width, 2} = halfW - 48 ! the text column inside the pane: 36 for Line, 12 for the
                                               !   vertical scroll bar - so its own scroll bar shows whole
   ! after pane
   ?AfterList{PROP:Xpos} = rX + halfW + 6 ; ?AfterList{PROP:Ypos} = topY
   ?AfterList{PROP:Width} = halfW ; ?AfterList{PROP:Height} = listH
+  ?AfterSci{PROP:Xpos} = rX + halfW + 6 ; ?AfterSci{PROP:Ypos} = topY ; ?AfterSci{PROP:Width} = halfW ; ?AfterSci{PROP:Height} = listH
+  ! the find row runs under both panes
+  if fndUp and halfW < 142 then ?AfterList{PROP:Height} = listH - fH ; ?AfterSci{PROP:Height} = listH - fH.
   ?AfterList{PROPLIST:Width, 2} = halfW - 48
   ?AfterHdr{PROP:Xpos} = rX + halfW + 6
   ! change list
   ?ChangesHdr{PROP:Ypos} = chY - 15
+  ?ChangesHdr{PROP:Xpos} = rX
   ! THESE OFFSETS ARE THE BUTTON WIDTHS IN THE WINDOW STRUCTURE, ACCUMULATED FROM THE RIGHT.
   ! Widths are set ONCE, in the structure - the resize moves Xpos only - so the two have to be
   ! changed together or the row overlaps as soon as the window is sized. Right-anchored with
-  ! 4-unit gaps: Next 44, Prev 44, Sort 66, Chg colour 72, ending flush with the change list.
+  ! 4-unit gaps: Next 44, Prev 44, Sort 66, Chg colour 72, Names 44, ending flush with the change list.
   ! THE BUTTON ROW NARROWS IN TWO STEPS AS THE WINDOW DOES, rather than running into the prompt
   ! on its left. Squeezing the widths alone does not work - the captions clip, which is what
   ! this row was reported for in the first place - so the SHORT step changes the captions too.
   ! The prompt gives way FIRST, being the widest thing on the row and the least useful.
-  !     rW >= 341   full prompt,    full buttons     72 + 66 + 44 + 44 = 226, gaps 12
-  !     rW >= 274   'Changes:',     full buttons
-  !     below       'Changes:',     short buttons    40 + 36 + 22 + 22 = 120, gaps 12
+  !     rW >= 389   full prompt,    full buttons     72 + 66 + 44 + 44 + 44 = 270, gaps 16
+  !     rW >= 322   'Changes:',     full buttons
+  !     below       'Changes:',     short buttons    40 + 36 + 22 + 22 + 30 = 150, gaps 16
   ! PROP:MinWidth 440 keeps rW at 166 or more, which the short row fits inside.
   ! Xpos is DERIVED from the widths, right to left, so there is nothing to keep in step by hand.
-  if rW >= 274
-    ?ChangesHdr{PROP:Text} = choose(rW >= 341, 'Changes (click a row to jump both panes):', 'Changes:')
+  if rW >= 322                                ! the Names button takes 44 more
+    ?ChangesHdr{PROP:Text} = choose(rW >= 389, 'Changes (click a row to jump both panes):', 'Changes:')
     bw1 = 72 ; bw2 = 66 ; bw3 = 44 ; bw4 = 44
     shortCap = 0
     ?ChgColorBtn{PROP:Text} = 'Chg colour...'
@@ -2218,6 +3312,15 @@ effH    LONG,AUTO
   ?ChgColorBtn{PROP:Xpos} = rX + rW - bw4 - 4 - bw3 - 4 - bw2 - 4 - bw1
   ?ChangeList{PROP:Xpos} = rX ; ?ChangeList{PROP:Ypos} = chY
   ?ChangeList{PROP:Width} = rW ; ?ChangeList{PROP:Height} = chH
+  bw0 = choose(shortCap = 1, 30, 44)          ! the Names button, leftmost, and in Names mode the search box in the prompt's place
+  ?NamesBtn{PROP:Ypos} = chY - 17 ; ?NamesBtn{PROP:Width} = bw0
+  ?NamesBtn{PROP:Xpos} = rX + rW - bw4 - 4 - bw3 - 4 - bw2 - 4 - bw1 - 4 - bw0
+  ?NamesBtn{PROP:Text} = choose(namesOn = 1 or copiesOn = 1, choose(shortCap = 1, 'C&hg', 'C&hanges'), choose(shortCap = 1, 'N&m', 'Na&mes'))
+  ?nmFind{PROP:Ypos} = chY - 17 ; ?nmFind{PROP:Xpos} = rX
+  ?nmFind{PROP:Width} = rW - bw4 - 4 - bw3 - 4 - bw2 - 4 - bw1 - 4 - bw0 - 4
+  ?NamesList{PROP:Xpos} = rX ; ?NamesList{PROP:Ypos} = chY
+  ?NamesList{PROP:Width} = rW ; ?NamesList{PROP:Height} = chH
+  do CopiesRow
 
   ! ---- THE LEFT COLUMN GROWS AS WELL ----------------------------------------------------
   ! Left entirely alone, a maximised window puts the group list, the doc box and the selection
@@ -2238,13 +3341,60 @@ effH    LONG,AUTO
   ?WbBtn{PROP:Ypos}     = lcY ; ?CloseBtn{PROP:Ypos} = lcY
   lcY += 20
   ?PROMPT3{PROP:Ypos} = lcY
+  ?hideLay{PROP:Ypos} = lcY - 2
   lcY += 10
   ?docTxt{PROP:Ypos} = lcY
   lcY += 66 + 4
   ?PROMPT4{PROP:Ypos} = lcY
   lcY += 10
   ?EffList{PROP:Ypos} = lcY ; ?EffList{PROP:Height} = effH
+  ! the Apply this button, and the prompt beside it, once the rest of the Changes row is placed
+  ChgApplyPlace()
 
+! ---- the find row under the editor
+FindRow routine
+  ! the find row: its rows come off the foot of the editor, whatever its width
+  if fndUp
+    fH = choose(fndUp = 2, 58, 43)
+    ! as wide as the editor - or, where that is too narrow for the row, as wide as both panes:
+    ! the After pane then ends above the row as the editor does
+    fW = halfW
+    if fW < 142 then fW = rW.
+    ! what the prompt (30) and the buttons (86) leave of that
+    eW = fW - 116
+    if eW < 24 then eW = 24.
+    ?BeforeSci{PROP:Height} = listH - fH
+    fY = topY + listH - fH + 2
+    ?fndPrompt{PROP:Xpos} = rX ; ?fndPrompt{PROP:Ypos} = fY + 2
+    ?fndTxt{PROP:Xpos} = rX + 30 ; ?fndTxt{PROP:Ypos} = fY ; ?fndTxt{PROP:Width} = eW
+    ?fndPrevBtn{PROP:Xpos} = rX + 32 + eW ; ?fndPrevBtn{PROP:Ypos} = fY
+    ?fndNextBtn{PROP:Xpos} = rX + 72 + eW ; ?fndNextBtn{PROP:Ypos} = fY
+    ?fndCloseBtn{PROP:Xpos} = rX + 102 + eW ; ?fndCloseBtn{PROP:Ypos} = fY
+    ! the Replace row, when it shows, is the second
+    if fndUp = 2 then fY += 15.
+    ?fndRepPrompt{PROP:Xpos} = rX ; ?fndRepPrompt{PROP:Ypos} = fY + 2
+    ?fndRep{PROP:Xpos} = rX + 30 ; ?fndRep{PROP:Ypos} = fY ; ?fndRep{PROP:Width} = eW
+    ?fndRepBtn{PROP:Xpos} = rX + 32 + eW ; ?fndRepBtn{PROP:Ypos} = fY
+    ?fndAllBtn{PROP:Xpos} = rX + 72 + eW ; ?fndAllBtn{PROP:Ypos} = fY
+    ! the ticks
+    fY += 15
+    ?fndCase{PROP:Xpos} = rX ; ?fndCase{PROP:Ypos} = fY
+    ?fndWord{PROP:Xpos} = rX + 52 ; ?fndWord{PROP:Ypos} = fY
+    ?fndRx{PROP:Xpos} = rX + 106 ; ?fndRx{PROP:Ypos} = fY
+    ! what the search said: a line of its own, the width of the pane
+    fY += 12
+    ?fndMsg{PROP:Xpos} = rX ; ?fndMsg{PROP:Ypos} = fY
+    ?fndMsg{PROP:Width} = fW
+  end
+
+
+! ---- the Copies list, in the Changes list's place
+CopiesRow routine
+  ! the Copies list in the same place, its words where the search box is
+  ?cpHdr{PROP:Ypos} = chY - 15 ; ?cpHdr{PROP:Xpos} = rX
+  ?cpHdr{PROP:Width} = rW - bw4 - 4 - bw3 - 4 - bw2 - 4 - bw1 - 4 - bw0 - 4
+  ?CopiesList{PROP:Xpos} = rX ; ?CopiesList{PROP:Ypos} = chY
+  ?CopiesList{PROP:Width} = rW ; ?CopiesList{PROP:Height} = chH
 ! ====================================================================================
 LoadSourceFile PROCEDURE(<string pFn>)
 fn   CSTRING(261)
@@ -2255,7 +3405,8 @@ st   StringTheory
   if omitted(pFn) or ~pFn
     if ~FILEDIALOG('Open a Clarion source for preview', fn,                        |
          'Clarion source|*.clw;*.inc|All files|*.*', FILE:KeepDir + FILE:LongName)
-      return                                                                       ! cancelled
+      if sciOn and Sci.GetWindowHandle() then SciWinFocus(Sci.GetWindowHandle()) else select(?BeforeList). ! cancelled: the keyboard back to the source
+      return
     end
   else
     fn = pFn
@@ -2268,14 +3419,21 @@ st   StringTheory
             '||The preview runs plain Clarion source, and a batch run reads a .txa with'      & |
             ' the export''s own handling, so the After pane would not show what VitTransform' & |
             ' writes for it.||See the result with a batch run:|VitTransform <<rules> ' & clip(fn) & ' out', 'VitStyle', ICON:Exclamation)
+    if sciOn and Sci.GetWindowHandle() then SciWinFocus(Sci.GetWindowHandle()) else select(?BeforeList).
     return
   end
 
-  if ~st.LoadFile(fn)
+  if ~st.LoadFile(fn) and (st.winErrorCode or ~FileNoBytes(fn))                    ! false and no Windows error: a file of 0 bytes, opened empty - or one not there, or too big
     message('Could not open ' & clip(fn) & '||' & st.LastError, 'VitStyle', ICON:Exclamation)
+    if sciOn and Sci.GetWindowHandle() then SciWinFocus(Sci.GetWindowHandle()) else select(?BeforeList).
     return
   end
+  FiaHide()
+  ! a new source: the Copies list goes, as the lines found do
+  if copiesOn then copiesOn = 0 ; NamesMode().
+  sciDisk.setValue(st)
   srcBuf._StealValue(st)
+  sciLoad = 1 ; sciFile = fn ; sciBak = 0 ; sciTyped = 0
   ! THE BADGE KEEPS THE END OF A LONG PATH, behind three dots: the file name is the part
   ! that says what is being previewed. 55 characters of it at most, as the buffer allows.
   n = len(clip(fn))
@@ -2284,6 +3442,8 @@ st   StringTheory
   else
     nm = clip(fn)
   end
+  SciPlain()
+  eng.previewFile = fn                                                             ! a MEMBER file's program module is beside it
   fidelity = 'file: ' & nm & '  (in-file types only)'                              ! the preview runs without include expansion
   RefreshPreview()
 
@@ -2297,7 +3457,7 @@ pasteVar CSTRING(16384),AUTO
 okHit    BYTE,AUTO
 PasteW WINDOW('Paste a snippet'),AT(,,300,220),CENTER,MODAL,SYSTEM,GRAY,RESIZE,FONT('Segoe UI',9)
     PROMPT('Paste Clarion code; the preview runs it under the current selection.'),AT(6,4,288,10)
-    TEXT,AT(6,18,288,170),USE(pasteVar),VSCROLL,HSCROLL
+    TEXT,AT(6,18,288,170),USE(pasteVar),VSCROLL,HSCROLL,ALRT(CtrlA)
     BUTTON('&Preview'),AT(192,194,50,14),USE(?PvOk),DEFAULT
     BUTTON('&Cancel'),AT(246,194,48,14),USE(?PvCancel)
   END
@@ -2308,21 +3468,40 @@ PasteW WINDOW('Paste a snippet'),AT(,,300,220),CENTER,MODAL,SYSTEM,GRAY,RESIZE,F
   accept
     case accepted()
     of ?PvOk
+      if len(pasteVar) >= size(pasteVar) - 2                                           ! full: what was pasted may have been longer
+        if message('The box is full. It holds ' & size(pasteVar) - 1 & ' characters, and anything pasted after those was left out,' & |
+                   ' so the end of your code may be missing.||For a longer piece, save it in a file and use Open file...',            |
+                   'VitStyle', ICON:Exclamation, '&Back|&Preview it as it is', 1) <> 2
+          cycle
+        end
+      end
       okHit = 1 ; break
     of ?PvCancel
       break
     end
+    if event() = EVENT:AlertKey and keycode() = CtrlA then TextAll(?pasteVar).
     if event() = EVENT:CloseWindow then break.
   end
   close(PasteW)
   if ~okHit or ~pasteVar then return.
+  FiaHide()
+  ! a new source: the Copies list goes, as the lines found do
+  if copiesOn then copiesOn = 0 ; NamesMode().
   srcBuf.setValue(pasteVar)
+  sciLoad = 1 ; sciFile = '' ; sciBak = 0 ; sciTyped = 0
+  eng.previewFile = ''
   fidelity = 'snippet  (undeclared receivers typed by ASSUME)'
+  SciPlain()
   RefreshPreview()
 
 ! ====================================================================================
 SetDemo PROCEDURE()
   code
+  FiaHide()
+  ! a new source: the Copies list goes, as the lines found do
+  if copiesOn then copiesOn = 0 ; NamesMode().
+  sciLoad = 1 ; sciFile = '' ; sciBak = 0 ; sciTyped = 0
+  eng.previewFile = ''
   srcBuf.setValue('Demo PROCEDURE()<13,10>'         & |
     'st   StringTheory<13,10>'                      & |
     's    STRING(20)<13,10>'                        & |
@@ -2335,27 +3514,188 @@ SetDemo PROCEDURE()
     '  if st.getValue() = ''y'' then n = 3.<13,10>' & |
     '  return<13,10>')
   fidelity = 'built-in demo  (in-file types)'
+  SciPlain()
 
 ! ====================================================================================
 ! Change-list click: cq:ln is a SOURCE line. Select it in the Before pane, then use the
 ! alignment map to scroll the After pane to its corresponding (offset-aware) line.
 ! ------------------------------------------------------------------------------------
+NamesMode PROCEDURE()
+  code
+  if copiesOn ! the Copies list, Ctrl+K's
+    hide(?ChangeList) ; hide(?ChgColorBtn) ; hide(?SortBtn) ; hide(?PrevChg) ; hide(?NextChg) ; hide(?ChangesHdr)
+    hide(?NamesList) ; hide(?nmFind)
+    unhide(?CopiesList) ; unhide(?cpHdr)
+  elsif namesOn
+    hide(?CopiesList) ; hide(?cpHdr)
+    hide(?ChangeList) ; hide(?ChgColorBtn) ; hide(?SortBtn) ; hide(?PrevChg) ; hide(?NextChg) ; hide(?ChangesHdr)
+    unhide(?NamesList) ; unhide(?nmFind)
+    select(?nmFind)
+  else
+    hide(?CopiesList) ; hide(?cpHdr)
+    hide(?NamesList) ; hide(?nmFind)
+    unhide(?ChangeList) ; unhide(?ChgColorBtn) ; unhide(?SortBtn) ; unhide(?PrevChg) ; unhide(?NextChg) ; unhide(?ChangesHdr)
+  end
+  ?NamesBtn{PROP:Text} = choose(namesOn = 1 or copiesOn = 1, choose(shortCap = 1, 'C&hg', 'C&hanges'), choose(shortCap = 1, 'N&m', 'Na&mes'))
+
+! ====================================================================================
+! The Names list, from the cross-reference of the file shown (eng.xrefOut): each name with where it is
+! declared, and the rows of its uses under it. With a search, only the names that hold it - in any case.
+BuildNames PROCEDURE()
+s     StringTheory
+! #Removed as not used: ln    StringTheory
+fd    StringTheory
+i     LONG,AUTO
+j     LONG,AUTO
+p     LONG,AUTO
+keep  BYTE
+sp    LONG,AUTO
+  code
+  free(NmQ)
+  fd.setValue(upper(clip(nmFind)))
+  s.setValue(eng.xrefOut)
+  s.split('<13,10>')
+  loop i = 1 to s.records()
+    s.setValueFromLine(i)
+    if ~s._DataEnd then cycle.
+    if s.valuePtr[1] = '=' or s.valuePtr[1] = '-' then cycle. ! the section's own lines
+    clear(NmQ)
+    if s.valuePtr[1] <> ' '                                   ! a name, and where it is declared
+      sp = s.findByte(32)                                     ! <space>
+      if ~sp then sp = s._DataEnd + 1.                        ! the whole name, up to it
+      keep = choose(~fd._DataEnd or instring(fd.getValue(), upper(s.sub(1, sp - 1)), 1, 1) > 0)
+      if ~keep then cycle.
+      p = 0
+      loop j = 1 to s._DataEnd
+        if s.valuePtr[j] = ':' then p = j.
+      end
+      if ~s.findChars('declared  (preview):') then p = 0.     ! in another file: no line here
+      if p then nq:ln = s.slice(p + 1).
+    else                                                      ! a row of its uses: the first line on it
+      if ~keep then cycle.
+      p = 0
+      sp = 0                                                  ! the number, a comma inside it passed over: 1,234
+      loop j = 22 to s._DataEnd
+        case val(s.valuePtr[j])
+        of 48 to 57
+          p = j
+          sp = sp * 10 + val(s.valuePtr[j]) - 48
+        of 44                                                 ! <comma>
+          if ~p then cycle.
+        else
+          if p then break.
+        end
+      end
+      if p then nq:ln = sp.
+    end
+    nq:txt = s.getValue()
+    j = instring('declared  (preview):', nq:txt, 1, 1)        ! the file shown has no other name
+    if j then nq:txt = sub(nq:txt, 1, j - 1) & 'declared, line ' & sub(nq:txt, j + 20, size(nq:txt)).
+    add(NmQ)
+  end
+  display(?NamesList)
+
+! ====================================================================================
 GotoChange PROCEDURE()
 r  LONG,AUTO
-a  LONG,AUTO
   code
   r = choice(?ChangeList)
   if ~r then return.
   get(ChgQ, r)
   if errorcode() or ~cq:ln then return.
+  JumpToLine(cq:ln)
+
+! ====================================================================================
+! The highlighted row of the Names list: both panes go to its line. A name another file declares has no line
+! here: a double-click (pOpen) opens that file in the viewer, selecting the row does nothing.
+GotoName PROCEDURE(BYTE pOpen)
+r  LONG,AUTO
+  code
+  r = choice(?NamesList)
+  if ~r then return.
+  get(NmQ, r)
+  if errorcode() then return.
+  if ~nq:ln
+    if pOpen then NameOther().
+    return
+  end
+  JumpToLine(nq:ln)
+
+! ====================================================================================
+! Ctrl+K in the editor: the Copies list in the Changes list's place - every other place in the text where the
+! statements of the lines selected appear again, in whatever layout. With no selection, the caret's line. A
+! selection that ends at the start of a line does not take that line. Esc in the editor, or the Changes
+! button, brings the Changes list back.
+SciCopies PROCEDURE()
+a  LONG,AUTO
+b  LONG,AUTO
+  code
+  if ~sciOn or ~Sci.GetWindowHandle() then return.
+  a = Sci.GetSelectionStart()
+  b = Sci.GetSelectionEnd()
+  cpFrom = Sci.LineFromPosition(a) + 1
+  cpTo = Sci.LineFromPosition(b) + 1
+  if b > a and cpTo > cpFrom and b = Sci.PositionFromLine(cpTo - 1) then cpTo -= 1.
+  0{PROP:Timer} = 0
+  SciTyped()   ! text just typed reaches the preview first
+  copiesOn = 1
+  namesOn = 0
+  FiaHide()    ! the lines found away first: one list in that place at a time
+  NamesMode()
+  BuildCopies()
+
+! ====================================================================================
+! The Copies list: the places eng.CopiesOf finds in the text shown for the lines cpFrom to cpTo, each as its
+! lines and the procedure it is in. Each preview keeps the statements of the text (eng.copiesText).
+BuildCopies PROCEDURE()
+k  LONG,AUTO
+n  LONG,AUTO
+  code
+  free(CpQ)
+  cpHdr = 'Copies of lines ' & cpFrom & '-' & cpTo
+  n = eng.CopiesOf(1, cpFrom, cpTo, CpHitQ)
+  clear(CpQ)
+  if n < 0
+    cpq:txt = 'Lines ' & cpFrom & '-' & cpTo & ' hold no whole statement.'
+    add(CpQ)
+  elsif ~n
+    cpq:txt = 'No other place holds these statements.'
+    add(CpQ)
+  end
+  loop k = 1 to records(CpHitQ)
+    get(CpHitQ, k)
+    cpq:ln = CpHitQ.fromLn
+    cpq:txt = 'line ' & CpHitQ.fromLn & '-' & CpHitQ.toLn & choose(~CpHitQ.procNm, '', ' (' & clip(CpHitQ.procNm) & ')')
+    add(CpQ)
+  end
+  display(?CopiesList)
+  display(?cpHdr)
+
+! ====================================================================================
+! The highlighted row of the Copies list: both panes go to its first line.
+GotoCopy PROCEDURE()
+r  LONG,AUTO
+  code
+  r = choice(?CopiesList)
+  if ~r then return.
+  get(CpQ, r)
+  if errorcode() or ~cpq:ln then return.
+  JumpToLine(cpq:ln)
+
+! ====================================================================================
+! Both panes go to source line pLn: the Before pane to it, the After pane to the line aligned with it.
+JumpToLine PROCEDURE(LONG pLn)
+a  LONG,AUTO
+  code
+  if sciOn then SciJump(pLn) ; return.
   a = 0
-  if cq:ln <= records(PvBefQ)
-    progBef = cq:ln            ! programmatic selects - record baselines so the echoes are recognised
-    select(?BeforeList, cq:ln) ! line number = row index (1 row per source line)
-    get(PvBefQ, cq:ln)
+  if pLn <= records(PvBefQ)
+    progBef = pLn              ! programmatic selects - record baselines so the echoes are recognised
+    select(?BeforeList, pLn)   ! line number = row index (1 row per source line)
+    get(PvBefQ, pLn)
     if ~errorcode() then a = bq:aln.
   end
-  if ~a then a = cq:ln.        ! fall back to same number if unmapped
+  if ~a then a = pLn.          ! fall back to same number if unmapped
   if a <= records(PvAftQ)
     progAft = a
     select(?AfterList, a)
@@ -2378,6 +3718,7 @@ r  LONG,AUTO
       if ~errorcode() and bq:aln and bq:aln <= records(PvAftQ)
         progAft = bq:aln    ! record what we set After to, so its echo is recognised
         ?AfterList{prop:selected} = bq:aln
+        AftShow(bq:aln)     ! and the After view, when it shows
       end
     end
   else                      ! after -> before
@@ -2387,6 +3728,7 @@ r  LONG,AUTO
       if ~errorcode() and aq:bln and aq:bln <= records(PvBefQ)
         progBef = aq:bln
         ?BeforeList{prop:selected} = aq:bln
+        SciGoto(aq:bln)
       end
     end
   end
@@ -2433,6 +3775,8 @@ saved  BYTE
           end
         end
       end
+    of EVENT:AlertKey
+      if keycode() = CtrlA and (field() = ?draftVar or field() = ?wbLintTxt) then TextAll(field()).
     of EVENT:CloseWindow
       break
     end
@@ -2514,7 +3858,13 @@ i  LONG,AUTO
                   ' directly: loading it here would truncate it, and Save would write the'         & |
                   ' truncation back.', 'VitStyle', ICON:Exclamation)
           wbEditId = 0
+          wbEditGrp = ''
+          wbEditSrc.free()
           draftVar = ''
+          loop i = 1 to records(WbrQ)                                ! the drop list says "(new rule)" again, as the state is
+            get(WbrQ, i)
+            if ~errorcode() and ~wr:id then ?wbPickTxt{PROP:Selected} = i ; break.
+          end
           break
         end
         draftVar = clip(rl.rules.srcText)
@@ -2711,18 +4061,23 @@ lineOk  BYTE                    ! WbLineOk's answer: the disk line in hand still
   return
 
 ! ---- does disk line `line` read as the first line of the rule being edited? The rule loader
-!      strips the comment, turns tabs to blanks, trims, and joins a continued rule's lines with
-!      one blank after dropping the bar - so the first physical line, read the same way, is the
-!      start of the loaded text. ----
+!      strips the comment, turns tabs outside quotes to blanks, trims, and joins a continued rule's
+!      lines with one blank after dropping the bar - so the first physical line, read the same way,
+!      is the whole loaded text, or, when it ends in a bar, its start up to that blank. ----
 WbLineOk routine
   lineOk = 0
-  line.replaceByte(9, 32)
+  rl.TabsOutsideQuotes(line)
   pos = rl.PosOutsideQuotes(line, '!')
   if pos then line.setLength(pos - 1).
   line.trim()
-  if line._DataEnd and line.valuePtr[line._DataEnd] = '|' then line.setLength(line._DataEnd - 1) ; line.trim().
   if ~line._DataEnd then exit.
-  if wbEditSrc._DataEnd < line._DataEnd then exit.
+  if line.valuePtr[line._DataEnd] = '|'
+    line.setLength(line._DataEnd - 1) ; line.trim()
+    if ~line._DataEnd or wbEditSrc._DataEnd < line._DataEnd then exit.
+    if wbEditSrc._DataEnd > line._DataEnd and wbEditSrc.valuePtr[line._DataEnd + 1] <> ' ' then exit.
+  elsif wbEditSrc._DataEnd <> line._DataEnd
+    exit
+  end
   if wbEditSrc.valuePtr[1 : line._DataEnd] = line.valuePtr[1 : line._DataEnd] then lineOk = 1.
 
 ! ---- emit the draft lines; pDraftLn = output line of the first CONTENT line ----
@@ -2763,6 +4118,7 @@ room   LONG,AUTO
   display(?WbChgList) ; display(?WbBefList) ; display(?WbAftList)
   ?WbChgHdr{PROP:Text} = 'Draft fires on the current preview source:'
   wbDraftId = 0
+  wbPfBad = 0
   d.setValue(draftVar)
   d.replaceByte(9, 32)
   d.trim()
@@ -2812,7 +4168,17 @@ room   LONG,AUTO
   end
   loop i = records(wbRl.issues) to pf0 + 1 by -1
     get(wbRl.issues, i)
+    if wbRl.issues.sev = vr:sevError then wbPfBad = 1.
     delete(wbRl.issues)
+  end
+  if wbPfBad                                                      ! Save skips a file with an error whole, so Test uses no profile of it
+    loop i = records(wbRl.styles) to 1 by -1
+      get(wbRl.styles, i)
+      if wbRl.styles.isProfile
+        dispose(wbRl.styles.members)
+        delete(wbRl.styles)
+      end
+    end
   end
   room = size(wbLintTxt) - vr:maxMsg - 60 - pf._DataEnd
   scratch.free()
@@ -2859,8 +4225,6 @@ grps    StringTheory
 nogr    StringTheory
 befS    StringTheory
 aftS    StringTheory
-logS    StringTheory
-line    StringTheory
 i       LONG,AUTO
 j       LONG,AUTO
 chg     LONG,AUTO
@@ -2869,6 +4233,7 @@ zeb     LONG,AUTO ! zebra (see BuildPreviewLists)
 lastChg LONG,AUTO
 col     LONG,AUTO
 pcol    LONG,AUTO
+wasP    BYTE      ! the style selected is a profile
   code
   if WbLint(0)
     ?WbChgHdr{PROP:Text} = 'Draft fires: lint errors - fix first (see the panel above).'
@@ -2877,6 +4242,27 @@ pcol    LONG,AUTO
   if ~srcBuf._DataEnd
     message('No preview source - open a file, load the demo or paste a snippet first.', 'VitStyle', ICON:Asterisk)
     return
+  end
+  if curStyle
+    i = rl.FindStyle(curStyle)
+    if i
+      get(rl.styles, i)
+      wasP = rl.styles.isProfile
+    end
+    i = wbRl.FindStyle(curStyle)
+    if i
+      get(wbRl.styles, i)
+      if wasP and ~wbRl.styles.isProfile then i = 0.
+    end
+    if ~i and wasP and wbPfBad
+      ?WbChgHdr{PROP:Text} = 'Not run: VitStyle.profiles.txt has an error in it (see the panel above). Save will select (file defaults).'
+      return
+    end
+    if ~i
+      ?WbChgHdr{PROP:Text} = 'Not run: the selected style ' & clip(curStyle) & ' is no longer in ' & |
+                             choose(wasP = 1, 'VitStyle.profiles.txt', 'the rule file') & '. Save will select (file defaults).'
+      return
+    end
   end
   OverrideLists(grps, nogr)
   if nogr._DataEnd                                                                   ! the draft's group is picked below, and an unpick
@@ -2896,8 +4282,10 @@ pcol    LONG,AUTO
   wbEng.Init(wbRl)
   wbEng.progressFn = ''
   AlignToScratch()
+  wbEng.previewFile = eng.previewFile                                                ! the file shown: a MEMBER module's program module is read
   wbLog.free()
   chg = wbEng.TransformText(srcBuf, wbOut, wbLog)
+  wbEng.previewFile = ''
   free(WbBefQ) ; free(WbAftQ) ; free(WbChgQ)
   befS.setValue(srcBuf) ; befS.LineEndings(st:unix) ; befS.split('<10>')
   aftS.setValue(wbOut)  ; aftS.LineEndings(st:unix) ; aftS.split('<10>')
@@ -2932,29 +4320,13 @@ pcol    LONG,AUTO
       put(WbAftQ)
     end
   end
-  logS.setValue(wbLog)                                                               ! 'rule N line L: before ==> after' - SOURCE coords
-  logS.LineEndings(st:unix)
-  logS.split('<10>',,,,st:clip,st:left)
-  loop i = 1 to logS.records()
-    line.setValue(logS.getLine(i))
-    line.split(' ')
-    line.RemoveLines()
-    if lower(line.getLine(1)) <> 'rule' then cycle.
-    if line.getLine(2) <> wbDraftId or                                               |   ! the draft's fires ONLY (one rule per visit = one id)
-       line.getLine(3) <> 'line'
-      cycle
-    end
-    line.setValueFromLine(4)
-    if line.EndsWith('#') then line.AdjustLength(-1).
+  loop i = 1 to records(wbEng.tk.logRows)                                            ! the changes as the engine lists them, in SOURCE coords: a refusal,
+    get(wbEng.tk.logRows, i)                                                         !   a note and a summary are not among them, whatever their wording
+    if wbEng.tk.logRows.rule <> wbDraftId then cycle.                                ! the draft's fires ONLY (one rule per visit = one id)
+    if ~wbEng.tk.logRows.ln then cycle.                                              ! a row that names no line has nowhere to be shown
     clear(WbChgQ)
-    wc:ln = line.getValue()
-    if ~wc:ln then cycle.
-    line.deleteLine(4)
-    line.deleteLine(3)
-    line.deleteLine(2)
-    line.deleteLine(1)
-    line.join(' ')
-    wc:desc = line.getValue()
+    wc:ln   = wbEng.tk.logRows.ln
+    wc:desc = wbEng.tk.logRows.txt
     wc:aln = 0                                                                       ! first after row of that source line (click-to-jump)
     loop j = 1 to records(WbAftQ)
       get(WbAftQ, j)
@@ -3074,7 +4446,8 @@ ln     LONG
   ! one licenses a write. A file held open by another program, or on a path that has gone
   ! away, exists and cannot be read.
   if exists(userFn.getValue())
-    if ~chk.LoadFile(userFn.getValue()) and chk.winErrorCode                       ! 0 bytes: empty, not unreadable
+    if ~chk.LoadFile(userFn.getValue()) and                                        |
+       (chk.winErrorCode or ~FileNoBytes(userFn.getValue()))                       ! 0 bytes is empty, not unreadable
       message('Could not read ' & clip(userFn.getValue()) & '||' & chk.LastError             & |
               '||Nothing has been saved. Saving now would replace the whole file with just ' & |
               'this rule, because the rules already in it could not be read.',                 |
@@ -3101,7 +4474,7 @@ ln     LONG
     end
   end
   WbComposeUser(prosp, ln)                                                         ! recompose - WbLint's copy was consumed by the load
-  if not prosp.SaveFile(userFn.getValue())
+  if not SaveReplacing(prosp, userFn.getValue())
     message('Could not save ' & clip(userFn.getValue()) & '||' & prosp.LastError, 'VitStyle', ICON:Exclamation)
     return 0
   end
@@ -3118,6 +4491,9 @@ ln     LONG
 ! the file is loaded, and under (file defaults) a profile that takes the default style's
 ! name, or SETTINGS the file gives that style. It is left off when the file is not loaded,
 ! as a batch run stops on a --stylefile= it cannot read.
+! THE SELECTED PROFILE MAY BE GONE: the profiles file can be edited by hand while this window is open. Then
+! (file defaults) is selected, the Style box shows it and the window's title says so, and the batch line names no
+! style. A shipped style with the name of a profile that is gone is not the style that was selected, so it is not taken.
 ! ------------------------------------------------------------------------------------
 WbAfterSave PROCEDURE()
 mem   StringTheory
@@ -3125,17 +4501,74 @@ grps  StringTheory
 nogr  StringTheory
 sw    StringTheory
 swNo  StringTheory
+ovn   StringTheory
 g     LONG,AUTO
 i     LONG,AUTO
 s     LONG,AUTO
 svSty STRING(vr:maxName),AUTO
+oldAp STRING(vr:maxName),AUTO
+oldSt StringTheory            ! its SETTINGS before the reload
+newSt StringTheory            ! and after it
+olA   LIKE(StyAl),PRE(olA)    ! the Align settings that style gave
+scA   LIKE(StyAl),PRE(scA)    ! the ones on screen
+newA  BYTE                    ! 1 = the SETTINGS were changed in the file
+wasP  BYTE                    ! the style selected is a profile
+gone  BYTE                    ! and is not in the files as now loaded
 pf    BYTE
   code
-  svSty = curStyle                                                                      ! LoadEverything re-applies the FILE's LASTUSED marker
-  LoadEverything()                                                                      !   (right at startup, wrong here), so the SESSION's style
-  if ~svSty or rl.FindStyle(svSty)                                                      !   goes back - (file defaults), a blank, included. Left on
-    curStyle = svSty                                                                    !   LASTUSED, the overrides would be re-applied on its base.
-  end                                                                                   !   ApplyOverrides below re-resolves with the restored style.
+  loop i = 1 to records(OvrQ)                                                           ! each override's group by NAME: the reload below numbers
+    get(OvrQ, i)                                                                        !   the groups afresh, and a rule file may have gained or
+    get(rl.groups, oq:grpRow)                                                           !   lost a group on disk since the last load
+    ovn.addLine(choose(~errorcode(), clip(rl.groups.name), ''))
+  end
+  ! THE SESSION'S STYLE GOES BACK AFTER THE RELOAD, (file defaults), a blank, included. LoadEverything puts the file's
+  ! LASTUSED profile in force, which is right at startup and wrong here: the overrides would be re-applied on its base.
+  ! ApplyOverrides below resolves again with the style put back.
+  SciPlain()
+  svSty = curStyle
+  oldAp = rl.appliedStyle
+  oldSt.setValue(rl.SettingsFor(oldAp))
+  olA = StyAl
+  KeepStyleAlign()
+  scA = StyAl
+  StyAl = olA
+  s = rl.FindStyle(svSty)
+  if s
+    get(rl.styles, s)
+    wasP = rl.styles.isProfile
+  end
+  curStyle = ''                                                                         ! a style that is gone is not asked for by the reload
+  LoadEverything()
+  curStyle = ''
+  if svSty
+    s = rl.FindStyle(svSty)
+    if s
+      get(rl.styles, s)
+      if rl.styles.isProfile or ~wasP then curStyle = rl.styles.name.                   ! as the file spells it now: the Style box looks for that
+    end
+    if ~curStyle
+      gone = 1
+      setForce = 1                                                                      ! the default style's Align settings, even when it has the name of the one gone
+    end
+  end
+  if ~gone
+    newSt.setValue(rl.SettingsFor(choose(curStyle <> '', curStyle, rl.defaultStyle)))
+    if ~newSt.equals(oldSt, st:clip)
+      newA = 1
+      setForce = 1
+    end
+  end
+  loop i = records(OvrQ) to 1 by -1                                                     ! each override back on its group's row as now loaded;
+    get(OvrQ, i)                                                                        !   a group no longer there takes its override with it
+    g = 0
+    if ovn.getLine(i) then g = rl.FindGroup(ovn.getLine(i)).
+    if g
+      oq:grpRow = g
+      put(OvrQ)
+    else
+      delete(OvrQ)
+    end
+  end
   g = rl.FindGroup(wbGrp)                                                               ! force the saved group ON for this session (the group is
   if g                                                                                  !   opt-in, but the author wants to SEE the rule live)
     loop i = 1 to records(OvrQ)
@@ -3165,7 +4598,14 @@ pf    BYTE
     end
   end
   ApplyOverrides()                                                                      ! Resolve + BuildDisplay + RefreshPreview
+  if gone or newA or upper(rl.appliedStyle) <> upper(oldAp) then do AlignBack.
   BuildStyleList()
+  if newA
+    0{PROP:Text} = clip(sciTitle) & ' - the Align settings of ' & clip(rl.appliedStyle) & ' were changed in VitStyle.profiles.txt and are now in force'
+  end
+  if gone
+    0{PROP:Text} = clip(sciTitle) & ' - the style ' & clip(svSty) & ' was no longer there, so (file defaults) was selected'
+  end
   OverrideLists(grps, nogr)                                                             ! every override in force, the saved group among them
   AlignSwitches(sw, swNo)                                                               ! and every Align setting the style does not give
   if curStyle
@@ -3186,11 +4626,38 @@ pf    BYTE
           choose(~swNo._DataEnd, '', '||Not in that line, as the command line cannot give'           & |
           ' them:' & swNo.getValue() & '|Save... a profile to keep them.'), 'VitStyle', ICON:Asterisk)
 
+! The Align settings changed on screen go back over the ones the style has just given. The two comment widths
+! go back as a pair, as only one of them may be set.
+AlignBack routine
+  if scA = olA then exit.
+  if scA:cmtGap <> olA:cmtGap then eng.cmtGap = scA:cmtGap.
+  if scA:alignLimit <> olA:alignLimit then eng.alignLimit = scA:alignLimit.
+  if scA:alignSlack <> olA:alignSlack then eng.alignSlack = scA:alignSlack.
+  if scA:alignOutlier <> olA:alignOutlier then eng.alignOutlier = scA:alignOutlier.
+  if scA:declOutlier <> olA:declOutlier then eng.declOutlier = scA:declOutlier.
+  if scA:cmtReach <> olA:cmtReach then eng.cmtReach = scA:cmtReach.
+  if scA:cmtInner <> olA:cmtInner then eng.cmtInner = scA:cmtInner.
+  if scA:cmtRun <> olA:cmtRun then eng.cmtRun = scA:cmtRun.
+  if scA:widthArg <> olA:widthArg then eng.widthArg = scA:widthArg.
+  if scA:cmtFloor <> olA:cmtFloor then eng.cmtFloor = scA:cmtFloor.
+  if scA:cmtKeep <> olA:cmtKeep then eng.cmtKeep = scA:cmtKeep.
+  if scA:ignoreMarks <> olA:ignoreMarks then eng.ignoreMarks = scA:ignoreMarks.
+  if scA:contBracket <> olA:contBracket then eng.contBracket = scA:contBracket.
+  if scA:cmtOpBar <> olA:cmtOpBar then eng.cmtOpBar = scA:cmtOpBar.
+  if scA:cmtEndCount <> olA:cmtEndCount then eng.cmtEndCount = scA:cmtEndCount.
+  if scA:cmtContNone <> olA:cmtContNone then eng.cmtContNone = scA:cmtContNone.
+  if scA:cmtBarCmt <> olA:cmtBarCmt then eng.cmtBarCmt = scA:cmtBarCmt.
+  if scA:cmtWrap <> olA:cmtWrap or scA:cmtSplit <> olA:cmtSplit
+    eng.cmtWrap  = scA:cmtWrap
+    eng.cmtSplit = scA:cmtSplit
+  end
+  RefreshPreview()
+
 ! ====================================================================================
 ! colour: UI prefs live in their OWN file (VitStyle.ui.txt) - the profile file's
 ! engine-side parser (VitRules.LoadStyleFile) warns on unknown lines, so CHGCOLOR
 ! cannot ride there without an engine change. Format: a 'CHGCOLOR <n>' line and a
-! 'CHGCOLOR2 <n>' line, one colour each.
+! 'CHGCOLOR2 <n>' line, one colour each; 'HIDELAYOUT 1' when that box is ticked.
 ! ------------------------------------------------------------------------------------
 LoadUiPrefs PROCEDURE()
 st  StringTheory
@@ -3204,6 +4671,14 @@ v   LONG,AUTO
   if v > 0 then chgColor = v. ! 0 = absent or BLACK fill = unusable; keep default
   v = UiNum(st, 'CHGCOLOR2 ')
   if v > 0 then chgColor2 = v.
+  hideLay = choose(UiNum(st, 'HIDELAYOUT ') > 0)
+  v = UiNum(st, 'VIEWERW ')
+  if v > 0
+    vwW = v
+    vwH = UiNum(st, 'VIEWERH ')
+    vwX = UiNum(st, 'VIEWERX ') - 100000
+    vwY = UiNum(st, 'VIEWERY ') - 100000
+  end
 
 ! ------------------------------------------------------------------------------------
 SaveUiPrefs PROCEDURE()
@@ -3211,8 +4686,12 @@ st  StringTheory
   code
   st.setValue('! VitStyle.ui.txt - UI preferences (machine-written by VitStyle).<13,10>' & |
               'CHGCOLOR ' & chgColor & '<13,10>'                                         & |
-              'CHGCOLOR2 ' & chgColor2 & '<13,10>')
-  st.SaveFile(uiFn.getValue())                      ! best-effort: a failure only loses persistence
+              'CHGCOLOR2 ' & chgColor2 & '<13,10>'                                       & |
+              'HIDELAYOUT ' & hideLay & '<13,10>')
+  if vwW > 0
+    st.append('VIEWERX ' & vwX + 100000 & '<13,10>VIEWERY ' & vwY + 100000 & '<13,10>VIEWERW ' & vwW & '<13,10>VIEWERH ' & vwH & '<13,10>')
+  end
+  st.SaveFile(uiFn.getValue())                       ! best-effort: a failure only loses persistence
 
 ! ------------------------------------------------------------------------------------
 ! colour: digit-walk the number after pKey in the (already UPPERED) prefs text.
@@ -3245,3 +4724,3357 @@ DarkenColor PROCEDURE(LONG pC)
   code
   if pC < 0 then return pC. ! COLOR:None and friends pass through
   return band(pC, 0FFh) * 4 / 5 + bshift(band(bshift(pC, -8), 0FFh) * 4 / 5, 8) + bshift(band(bshift(pC, -16), 0FFh) * 4 / 5, 16)
+
+! ====================================================================================
+! THE BEFORE PANE AS AN EDITOR. When SciLexer.dll is beside VitStyle.exe, the Before pane is the
+! Scintilla control (VitSci.inc), over ?BeforeSci: the source coloured, a Ctrl+click on a name goes to
+! its declaration, Alt+Left and Alt+Right go back and forward, typing reruns the preview half a second
+! after the last key, and Ctrl+S saves the file, keeping the version opened as name.clw.bak. The Before list
+! stays behind it, hidden, and keeps the line rows the After pane is aligned with. Without the DLL the
+! list shows as it is.
+! The control is asked nothing before its window is made, at the window's first event: a call
+! before then has no window to answer it.
+! ------------------------------------------------------------------------------------
+SciSetup PROCEDURE()
+  code
+  SciStyle(Sci)
+  sciLoad = 1
+  SciShow()
+
+! ------------------------------------------------------------------------------------
+! an editor control dressed: Clarion's words, the colours, the font, names that can be clicked, line numbers
+SciStyle PROCEDURE(VitSciControl pS)
+  code
+  pS.SetLexer(SCLEX_CLWNOCASE)
+  pS.SetKeyWords(0, rgClarionKeywords)
+  pS.SetKeyWords(1, rgCompilerDirectives)
+  pS.SetKeyWords(2, rgRuntimeExpressions)
+  pS.SetKeyWords(3, rgBuiltinProcsFuncs)
+  pS.SetKeyWords(4, rgStructDataTypes)
+  pS.SetKeyWords(5, rgAttributes)
+  pS.SetKeyWords(6, rgStandardEquates)
+  pS.SetKeyWords(7, rgReservedWordsLabels)
+  pS.SetKeyWords(8, rgReservedWordsProcLabels)
+  pS.StyleSetFont(STYLE_DEFAULT, sciFont)
+  pS.StyleSetSize(STYLE_DEFAULT, 9)
+  pS.StyleClearAll()
+  pS.StyleSetFore(SCE_CLW_KEYWORD, 0CC0000h)                   ! the colours of the HTML explorer
+  pS.StyleSetFore(SCE_CLW_STRUCTURE_DATA_TYPE, 0CC0000h)
+  pS.StyleSetFore(SCE_CLW_ATTRIBUTE, 0CC0000h)
+  pS.StyleSetFore(SCE_CLW_COMPILER_DIRECTIVE, 0CC0000h)
+  pS.StyleSetFore(SCE_CLW_STRING, 0006600h)
+  pS.StyleSetFore(SCE_CLW_PICTURE_STRING, 0006600h)
+  pS.StyleSetFore(SCE_CLW_INTEGER_CONSTANT, 0990099h)
+  pS.StyleSetFore(SCE_CLW_REAL_CONSTANT, 0990099h)
+  pS.StyleSetFore(SCE_CLW_COMMENT, 0808080h)
+  pS.StyleSetItalic(SCE_CLW_COMMENT, true)
+  pS.SetWordChars(sciWords)                                    ! a name's characters: a Ctrl+click takes the name under it
+  pS.SetMarginTypeN(0, SC_MARGIN_NUMBER)
+  pS.SetMarginWidthN(0, 48)
+  pS.SetScrollWidth(1)
+  pS.SetScrollWidthTracking(true)
+
+! ------------------------------------------------------------------------------------
+! 1 = the last Ctrl+click in an editor control was on a name: text the lexer leaves plain, a name it knows as
+! the user's, or a label. Never a comment, text in quotes, a picture or a number. A word the lexer colours as
+! one of Clarion's own - Name, Value, Size - is a name when the cross-reference has it, and is not when it has
+! not: a keyword stays silent.
+SciName PROCEDURE(VitSciControl pS)
+hp    LONG
+hm    LONG
+wd    StringTheory
+  code
+  pS.GetHotSpot(hp, hm)
+  case band(pS.GetStyleAt(hp), 31)
+  of SCE_CLW_DEFAULT          orof SCE_CLW_USER_IDENTIFIER orof SCE_CLW_LABEL
+    return 1
+  of SCE_CLW_COMMENT          orof SCE_CLW_STRING          orof SCE_CLW_PICTURE_STRING
+    return 0
+  of SCE_CLW_INTEGER_CONSTANT orof SCE_CLW_REAL_CONSTANT
+    return 0
+  end
+  if SciLook(pS, hp, wd, 0) then return 1.
+  return 0
+
+! ------------------------------------------------------------------------------------
+! the source just loaded, given to the control: no undo before it, and the point it is saved at
+SciShow PROCEDURE()
+p     LONG,AUTO
+  code
+  if ~sciOn or ~Sci.GetWindowHandle() then return.
+  if srcBuf.findByte(0)                                                                ! a NUL byte: the editor would hold the text before it only  ! <null>
+    SciOff()
+    select(?BeforeList)
+    message('This source holds a NUL byte - a character of value 0. The editor would show, and save, only the text before it, so editing has stopped.' & |
+            '||The Before list shows the whole source.', 'VitStyle', ICON:Exclamation)
+    return
+  end
+  if not sciTxt &= NULL then dispose(sciTxt).
+  sciTxt &= new CSTRING(srcBuf._DataEnd + 1)
+  if srcBuf._DataEnd then sciTxt = srcBuf.getValue() else sciTxt = ''.
+  Sci.SetText(sciTxt)
+  p = srcBuf.findByte(10)                                                              ! Enter gives the line end the text has: its first one  ! <line feed>
+  if p > 1 and srcBuf.valuePtr[p - 1] = '<13>'
+    Sci.SetEOLMode(SC_EOL_CRLF)
+  elsif p
+    Sci.SetEOLMode(SC_EOL_LF)
+  elsif srcBuf.findByte(13)                                                            ! <carriage return>
+    Sci.SetEOLMode(SC_EOL_CR)
+  else
+    Sci.SetEOLMode(SC_EOL_CRLF)
+  end
+  Sci.EmptyUndoBuffer()
+  Sci.SetSavePoint()
+  sciLoad = 0
+  free(SciBackQ)
+  sciBackN = 0
+
+! ------------------------------------------------------------------------------------
+! typing paused: the text, when it differs from the preview's source, becomes it, and the preview runs
+SciTyped PROCEDURE()
+t   &CSTRING
+n   LONG,AUTO
+  code
+  if ~sciOn or ~Sci.GetWindowHandle() then return.
+  n = Sci.GetLength()
+  t &= new CSTRING(n + 1)
+  Sci.GetText(n + 1, t)
+  if len(t) <> n   ! a NUL byte in the text: it was read short, and is not taken
+    dispose(t)
+    0{PROP:Text} = clip(sciTitle) & ' - the text holds a NUL byte: the preview waits until it is removed'
+    sciNul = 1
+    return
+  end
+  ! the byte has gone
+  if sciNul then sciNul = 0 ; SciPlain().
+  if n = srcBuf._DataEnd and (~n or t = srcBuf.getValue())
+    dispose(t)
+    return
+  end
+  if n then srcBuf.setValue(t) else srcBuf.free().
+  dispose(t)
+  SciPlain()       ! the text has changed: what the title said of it is no longer so
+  RefreshPreview()
+
+! ------------------------------------------------------------------------------------
+! after a preview run: each line the run changed gets the background the Before list gives it - the two
+! change colours, turn about by change
+SciMarks PROCEDURE()
+i   LONG,AUTO
+mh  LONG,AUTO
+  code
+  if ~sciOn or ~Sci.GetWindowHandle() then return.
+  Sci.MarkerDeleteAll(1)
+  Sci.MarkerDeleteAll(2)
+  Sci.MarkerDefine(1, SC_MARK_BACKGROUND)
+  Sci.MarkerDefine(2, SC_MARK_BACKGROUND)
+  Sci.MarkerSetBack(1, chgColor)
+  Sci.MarkerSetBack(2, chgColor2)
+  AmSetup(Sci) ! and a dot beside the code, as in the After view
+  loop i = 1 to records(PvBefQ)
+    get(PvBefQ, i)
+    if errorcode() then break.
+    if bq:txt[1] <> '>' then cycle.
+    mh = Sci.MarkerAdd(i - 1, choose(bq:txtBg <> chgColor, 2, 1))
+    mh = Sci.MarkerAdd(i - 1, choose(bq:txtBg <> chgColor, AM:ChgB, AM:ChgA))
+  end
+
+! ------------------------------------------------------------------------------------
+! the caret moved: the After pane to the line aligned with its line
+SciCaret PROCEDURE()
+ln  LONG,AUTO
+  code
+  if ~sciOn or ~Sci.GetWindowHandle() or ~syncOn or syncLock then return. ! no window yet: nothing to ask it
+  ln = Sci.LineFromPosition(Sci.GetCurrentPos()) + 1
+  if ln = progBef or ln > records(PvBefQ) then return.
+  syncLock = 1
+  progBef = ln
+  ?BeforeList{PROP:Selected} = ln
+  SyncPanes(1)
+  syncLock = 0
+
+! ------------------------------------------------------------------------------------
+! the caret to the start of source line pLn, the line shown
+SciGoto PROCEDURE(LONG pLn)
+  code
+  if ~sciOn or ~Sci.GetWindowHandle() or pLn < 1 then return.
+  progBef = pLn
+  Sci.EnsureVisible(pLn - 1)
+  Sci.GotoLine(pLn - 1)
+
+! ------------------------------------------------------------------------------------
+! the cross-reference of the source shown, as rows a click can look up: for each declaration, a row
+! for its own line and one for each line that uses it
+SciDecls PROCEDURE()
+  code
+  free(SciDeclQ)
+  if ~sciOn then return.
+  SciRows(eng.xrefOut)
+  if sciLoad then SciShow().                            ! a source just loaded goes to the editor
+  SciCaret()                                            ! the After pane back to the caret's line
+
+! ------------------------------------------------------------------------------------
+! the rows of a cross-reference, in the SciDeclQ of the thread that asks
+SciRows PROCEDURE(StringTheory pX)
+s     StringTheory
+i     LONG,AUTO
+j     LONG,AUTO
+p     LONG,AUTO
+q     LONG,AUTO
+  code
+  free(SciDeclQ)
+  s.setValue(pX)
+  s.split('<13,10>')
+  loop i = 1 to s.records()
+    s.setValueFromLine(i)
+    if ~s._DataEnd then cycle.
+    case val(s.valuePtr[1])
+    of 61 orof 45             ! '=' orof '-'                                     ! the section's own lines
+      cycle
+    of 32                     ! <space>                                              ! a row of uses: every line number on it
+      if ~sdq:nmU then cycle.
+      p = 22
+      loop while p <= s._DataEnd
+        case val(s.valuePtr[p])
+        of 48 to 57
+          q = p
+          sdq:uln = 0
+          loop
+            sdq:uln = sdq:uln * 10 + val(s.valuePtr[q]) - 48
+            ! a comma between digits: 1,234 is one number
+            if q < s._DataEnd and s.valuePtr[q + 1] = ',' then q += 1.
+            if q >= s._DataEnd or val(s.valuePtr[q + 1]) < 48 or val(s.valuePtr[q + 1]) > 57 then break.
+            q += 1
+          end
+          add(SciDeclQ)
+          p = q + 1
+        else
+          p += 1
+        end
+      end
+    else                                                ! a name, and where it is declared
+      clear(SciDeclQ)
+      j = s.findByte(32)                                ! <space>
+      if ~j then cycle.
+      sdq:nmU = upper(s.sub(1, j - 1))
+      p = 0
+      loop                                              ! the last one of the row: a name may end in the word
+        j = s.findChars('declared  ', p + 1)
+        if ~j then break.
+        p = j
+      end
+      if ~p then cycle.
+      q = 0
+      loop j = p + 10 to s._DataEnd
+        if s.valuePtr[j] = ':' then q = j.
+      end
+      if ~q then cycle.
+      sdq:dln = s.slice(q + 1)
+      if s.sub(p + 10, 10) <> '(preview):' then sdq:file = s.sub(p + 10, q - p - 10).
+      sdq:uln = sdq:dln
+      add(SciDeclQ)
+    end
+  end
+
+! ------------------------------------------------------------------------------------
+! the next row of this thread's SciDeclQ, from row pFrom on, that is used on line pLn and is named pU, or is a
+! field of that name: a field of a structure with a prefix is listed with it, CUS:Name, and one of a structure
+! with none under its structure, Customers.CustName. 0 = none. The row found is in the queue's buffer.
+SciFieldRow PROCEDURE(STRING pU, LONG pLn, LONG pFrom)
+u     STRING(100),AUTO
+k     LONG,AUTO
+n     LONG,AUTO
+l     LONG,AUTO
+  code
+  n = len(pU)
+  if n < 1 or n > size(u) then return 0.
+  u = upper(pU)
+  loop k = pFrom to records(SciDeclQ)
+    get(SciDeclQ, k)
+    if errorcode() then break.
+    if sdq:uln <> pLn then cycle.
+    if sdq:nmU = u then return k.
+    l = len(clip(sdq:nmU))
+    if l > n + 1 and sdq:nmU[l - n : l] = ':' & u[1 : n] then return k.
+    if l > n + 1 and sdq:nmU[l - n : l] = '.' & u[1 : n] then return k.
+  end
+  return 0
+
+! ------------------------------------------------------------------------------------
+! the name at place pPos of an editor control, into pWd, and its row of this thread's SciDeclQ - 0 = none.
+! A name written after a dot, the Name of Cust.Name, is looked up as a field first, among the rows used on its
+! line: the row listed as the whole dotted name up to it, Customers.CustName; else, of several, the one declared
+! soonest after the name before the dot, in the same file; else one listed with a prefix or under a structure;
+! else the first. Every other name, and a field not found so: the declaration whose use is on
+! this line, or declared on it, else the first of that name.
+SciLook PROCEDURE(VitSciControl pS, LONG pPos, StringTheory pWd, LONG pLn)
+hd    StringTheory
+chn   StringTheory
+seg   StringTheory
+nmU   STRING(100),AUTO
+chnU  STRING(100),AUTO
+hf    STRING(260)
+ws    LONG,AUTO
+we    LONG,AUTO
+k     LONG,AUTO
+ln    LONG,AUTO
+hl    LONG
+best  LONG
+pre   LONG
+any   LONG
+fnd   LONG
+  code
+  pWd.free()
+  ws = pS.WordStartPosition(pPos, true)
+  we = pS.WordEndPosition(pPos, true)
+  loop k = ws to we - 1
+    pWd.append(chr(band(pS.GetCharAt(k), 255)))
+  end
+  if ~pWd._DataEnd or pWd._DataEnd > size(nmU) then return 0.
+  nmU = upper(pWd.getValue())
+  ln = pS.LineFromPosition(pPos) + 1
+  if pLn > 0 then ln = pLn.               ! a name in the After view: the source line its line came from
+  if ws > 0 and pS.GetCharAt(ws - 1) = 46 ! <dot>: a field of the name before it
+    we = ws - 1
+    ws = pS.WordStartPosition(we, true)
+    loop k = ws to we - 1
+      hd.append(chr(band(pS.GetCharAt(k), 255)))
+    end
+    ! the whole dotted name, back to its first word: a row listed so and used on this line is the field
+    chn.setValue(hd.getValue() & '.' & pWd.getValue())
+    loop while hd._DataEnd and ws > 0 and pS.GetCharAt(ws - 1) = 46
+      we = ws - 1
+      ws = pS.WordStartPosition(we, true)
+      if ws >= we then break.
+      seg.free()
+      loop k = ws to we - 1
+        seg.append(chr(band(pS.GetCharAt(k), 255)))
+      end
+      chn.prepend(seg.getValue() & '.')
+    end
+    if hd._DataEnd and chn._DataEnd <= size(chnU)
+      chnU = upper(chn.getValue())
+      loop k = 1 to records(SciDeclQ)
+        get(SciDeclQ, k)
+        if errorcode() then break.
+        if sdq:uln = ln and sdq:nmU = chnU then return k.
+      end
+    end
+    if hd._DataEnd
+      k = SciFieldRow(hd.getValue(), ln, 1)
+      if k then hl = sdq:dln ; hf = sdq:file.
+    end
+    k = 0
+    loop
+      k = SciFieldRow(pWd.getValue(), ln, k + 1)
+      if ~k then break.
+      if ~any then any = k.
+      if ~pre and sdq:nmU <> nmU then pre = k.
+      if hl and sdq:file = hf and sdq:dln > hl
+        if ~fnd or sdq:dln < best then fnd = k ; best = sdq:dln.
+      end
+    end
+    if ~fnd then fnd = pre.
+    if ~fnd then fnd = any.
+    if fnd then return fnd.
+  end
+  loop k = 1 to records(SciDeclQ)
+    get(SciDeclQ, k)
+    if errorcode() then break.
+    if sdq:nmU <> nmU then cycle.
+    if ~fnd then fnd = k.
+    if sdq:uln = ln
+      fnd = k
+      break
+    end
+  end
+  return fnd
+
+! ------------------------------------------------------------------------------------
+! Ctrl+click on a name: the caret to its declaration - SciLook finds it. One in another file is named in
+! the window's title, and opens in the viewer.
+SciClick PROCEDURE(BYTE pView)
+hp    LONG
+hm    LONG
+fnd   LONG,AUTO
+wd    StringTheory
+  code
+  if ~Sci.GetWindowHandle() then return.
+  if pView                                              ! a Ctrl+click in the After view: the name there, looked up on the
+    if ~aftOn or ~Aft.GetWindowHandle() then return.    !   source line its line came from; the editor goes to the declaration
+    Aft.GetHotSpot(hp, hm)
+    if ~band(hm, SCMOD_CTRL) then return.
+    get(PvAftQ, Aft.LineFromPosition(hp) + 1)
+    if errorcode() or aq:bln < 1 then return.
+    fnd = SciLook(Aft, hp, wd, aq:bln)
+  else
+    Sci.GetHotSpot(hp, hm)
+    if ~band(hm, SCMOD_CTRL) then return.
+    fnd = SciLook(Sci, hp, wd, 0)
+  end
+  if ~wd._DataEnd then return.
+  if ~fnd
+    0{PROP:Text} = clip(sciTitle) & ' - ' & wd.getValue() & ': no declaration the cross-reference knows'
+    return
+  end
+  get(SciDeclQ, fnd)
+  if pView then Aft.TakeClick() else Sci.TakeClick(). ! the second press of a double-click is no click of its own
+  if sdq:file
+    0{PROP:Text} = clip(sciTitle) & ' - ' & wd.getValue() & ' is declared in ' & clip(sdq:file) & ', line ' & sdq:dln
+    ViewerGo(sdq:file, sdq:dln, '', 0)
+    return
+  end
+  0{PROP:Text} = clip(sciTitle)
+  if sciJump and sciJump = sdq:dln then return.       ! the second click of a double-click: that jump is on its way
+  SciStep(sdq:dln)
+  sciJump = sdq:dln                                   ! made once the mouse button is up - the editor puts
+  0{PROP:Timer} = 10                                  !   its caret where the click was when it is released
+
+! ------------------------------------------------------------------------------------
+! the editor goes to source line pLn: the line its caret is on, then that one, are kept, so Back returns. A jump to the
+! line the caret is on already is no step: Alt+Left would seem to do nothing.
+SciStep PROCEDURE(LONG pLn)
+cur   LONG,AUTO
+  code
+  cur = Sci.LineFromPosition(Sci.GetCurrentPos()) + 1
+  if sciBackN
+    get(SciBackQ, sciBackN)
+    if ~errorcode() then sbk:ln = cur ; put(SciBackQ).
+  end
+  if cur = pLn then return.
+  if ~sciBackN
+    sbk:ln = cur ; add(SciBackQ)
+    sciBackN = 1
+  end
+  loop while records(SciBackQ) > sciBackN
+    get(SciBackQ, records(SciBackQ))
+    delete(SciBackQ)
+  end
+  sbk:ln = pLn ; add(SciBackQ)
+  sciBackN = records(SciBackQ)
+
+! ------------------------------------------------------------------------------------
+! Alt+Left (pDir -1) and Alt+Right (1): back and forward through the declarations gone to
+SciBack PROCEDURE(LONG pDir)
+  code
+  if ~sciBackN then return.
+  if sciBackN + pDir < 1 or sciBackN + pDir > records(SciBackQ) then return.
+  sciBackN += pDir
+  get(SciBackQ, sciBackN)
+  if ~errorcode() then JumpToLine(sbk:ln).
+
+! ------------------------------------------------------------------------------------
+! Ctrl+S: the text written to the file it was opened from. The first save after a file is opened keeps the
+! file as it was read, as name.clw.bak beside it, before anything is written over; when that copy cannot be made
+! nothing is saved. A file that is no longer what VitStyle read from it, or last wrote to it, has been
+! changed by another program: the user is asked before it is written over. It is the bytes that are
+! compared, not a date, and after each save the bytes written are the ones remembered - so a save of
+! VitStyle's own never brings the question. Text not opened from a file - the demo, a paste - has nowhere to go.
+SciSave PROCEDURE()
+t    &CSTRING
+n    LONG,AUTO
+dn   LONG,AUTO
+st   StringTheory
+dk   StringTheory
+  code
+  if ~sciOn or ~Sci.GetWindowHandle() then return.
+  if ~sciFile
+    message('This text was not opened from a file, so there is nowhere to save it.', 'VitStyle', ICON:Exclamation)
+    return
+  end
+  SciTyped()                                                          ! the preview has the text that is saved: no typing pause is left to take the title's word away
+  if exists(sciFile)                                                  ! is it still the file VitStyle read, or wrote last?
+    dn = -1
+    if dk.LoadFile(sciFile)
+      dn = dk._DataEnd
+    elsif ~dk.winErrorCode and FileNoBytes(sciFile)                   ! 0 bytes is empty, not unreadable
+      dn = 0
+    end
+    if dn < 0
+      if message(sciFile & ' could not be read to see whether it has been changed on disk since VitStyle read it or'     & |
+                 ' last saved it - another program may have it open.||' & dk.LastError & '||Save the text in the editor' & |
+                 ' over it anyway?', 'VitStyle', ICON:Exclamation, 'Save|Cancel', 2) <> 1
+        return
+      end
+    elsif dn <> sciDisk._DataEnd or (dn and dk.valuePtr[1 : dn] <> sciDisk.valuePtr[1 : dn])
+      if message(sciFile & ' has been changed on disk since VitStyle read it or last saved it - by another program, or by a batch run.' & |
+                 '||Overwrite it with the text in the editor? What is on disk now is then lost.', 'VitStyle', ICON:Exclamation, 'Overwrite|Cancel', 2) <> 1
+        return
+      end
+    end
+    dk.free()
+  end
+  ! the file as it was read, kept before it is ever written over
+  if ~sciBak
+    if ~sciDisk.SaveFile(sciFile & '.bak')
+      message('Could not keep the file as it was opened, as ' & sciFile & '.bak, so nothing is saved.' & |
+              '||' & sciDisk.LastError, 'VitStyle', ICON:Exclamation)
+      return
+    end
+    sciBak = 1
+  end
+  n = Sci.GetLength()
+  t &= new CSTRING(n + 1)
+  Sci.GetText(n + 1, t)
+  ! a NUL byte in the text: it was read short, and is never written
+  if len(t) <> n
+    dispose(t)
+    message('The text holds a NUL byte - a character of value 0 - and only the text before it could be written.' & |
+            '||Nothing is saved. Remove that character, then save again.', 'VitStyle', ICON:Exclamation)
+    return
+  end
+  if n then st.setValue(t).
+  dispose(t)
+  if ~SaveReplacing(st, sciFile)                                      ! a write that fails part-way leaves the file as it was
+    message('Could not save ' & sciFile & '||' & st.LastError, 'VitStyle', ICON:Exclamation)
+    return
+  end
+  ! what is on disk now, for the next save to compare
+  if n then sciDisk.setValue(st) else sciDisk.free().
+  Sci.SetSavePoint()
+  0{PROP:Text} = clip(sciTitle) & ' - saved ' & sciFile
+
+! ------------------------------------------------------------------------------------
+! 1 = the text may go - the window may close, or another source may take its place: there are no changes, or
+! they were saved, or they are to be left. Changes to a file are asked about with Yes, No and Cancel. Text that
+! has no file - the demo, a paste - cannot be saved: when it holds typing, the question is whether to discard it.
+SciMayClose PROCEDURE()
+ed    BYTE,AUTO
+  code
+  ed = choose(sciOn and Sci.GetWindowHandle() and Sci.GetModify())
+  if ~sciFile
+    if ~ed and ~sciTyped then return 1.
+    if message('This text was not opened from a file, so it cannot be saved.||Discard the changes?', 'VitStyle', ICON:Question, BUTTON:Yes + BUTTON:Cancel, BUTTON:Cancel) = BUTTON:Yes then return 1.
+    return 0
+  end
+  if ~ed then return 1.
+  case message('Save the changes to ' & sciFile & '?', 'VitStyle', ICON:Question, BUTTON:Yes + BUTTON:No + BUTTON:Cancel, BUTTON:Yes)
+  of BUTTON:Yes
+    SciSave()
+    return choose(~Sci.GetModify())
+  of BUTTON:No
+    return 1
+  end
+  return 0
+
+! ------------------------------------------------------------------------------------
+! the editor made over ?BeforeSci when SciLexer.dll is there, and the Edit source button shown. The window
+! opens with the Before list; the button puts the editor in its place. Without the DLL there is no button.
+SciInit PROCEDURE()
+  code
+  if Sci.Init(W, ?BeforeSci, 1001) <> Level:Benign
+    hide(?BeforeSci)
+    hide(?AfterSci)
+    return
+  end
+  sciHas = 1
+  unhide(?SciBtn)
+  SciSetWinLong(?BeforeSci{PROP:Handle}, -16, bor(SciGetWinLong(?BeforeSci{PROP:Handle}, -16), 04000000h)) ! WS_CLIPSIBLINGS: the TEXT under it never paints over it
+  if Aft.Init(W, ?AfterSci, 1003) <> Level:Benign ! the After view: without it the editor still works,
+    hide(?AfterSci)                               !   and the After pane stays the list
+    return
+  end
+  aftHas = 1
+  SciSetWinLong(?AfterSci{PROP:Handle}, -16, bor(SciGetWinLong(?AfterSci{PROP:Handle}, -16), 04000000h)) ! WS_CLIPSIBLINGS, as for the editor
+
+! ------------------------------------------------------------------------------------
+! the After view dressed as the editor is, read-only and out of sight until Edit source shows it. Its window is
+! made at the window's first event; when it was not, the After pane stays the list.
+AftSetup PROCEDURE()
+  code
+  if ~aftHas then return.
+  if ~Aft.GetWindowHandle()
+    aftHas = 0
+    hide(?AfterSci)
+    return
+  end
+  SciStyle(Aft)
+  Aft.SetReadOnly(true)
+  ! margin 1 as the editor's, for the checks' marks; it takes no clicks: a click there puts the caret on the line
+  Aft.SetMarginTypeN(1, SC_MARGIN_SYMBOL)
+  Aft.SetMarginWidthN(1, 16)
+  Aft.SetMarginMaskN(1, BM:Mask)
+  ! the caret line: a grey over the line's own fill, so a changed line under the caret still shows its colour,
+  !   darker; drawn while the editor has the keyboard too, since the view follows the editor
+  Aft.SetCaretLineVisible(true)
+  Aft.SetCaretLineBack(0808080h)
+  Aft.SetCaretLineBackAlpha(60)
+  Aft.SetCaretLineVisibleAlways(true)
+  Aft.SetHide(true)
+  hide(?AfterSci)
+
+! ------------------------------------------------------------------------------------
+! after a preview run, with the view showing: the transformed text, whole - no line cut short and no '>' - read-only,
+! with the same lines on screen as before. Line i of the view is After row i; when the two disagree the title says
+! so and the view's marks are left off. A text the view holds already is not set again.
+AftFill PROCEDURE(StringTheory pOut)
+top   LONG,AUTO
+n     LONG,AUTO
+  code
+  if ~aftOn or ~Aft.GetWindowHandle() then return.
+  if pOut.findByte(0) then return.                       ! a NUL byte: the editor stops next, and the view with it  ! <null>
+  if aftTxt &= NULL or len(aftTxt) <> pOut._DataEnd or (pOut._DataEnd and aftTxt <> pOut.getValue())
+    top = choose(~sciLoad, Aft.GetFirstVisibleLine(), 0) ! a source just loaded starts at its top
+    if not aftTxt &= NULL then dispose(aftTxt).
+    aftTxt &= new CSTRING(pOut._DataEnd + 1)
+    if pOut._DataEnd then aftTxt = pOut.getValue() else aftTxt = ''.
+    Aft.SetReadOnly(false)
+    Aft.SetText(aftTxt)
+    Aft.EmptyUndoBuffer()
+    Aft.SetReadOnly(true)
+    Aft.SetFirstVisibleLine(top)
+  end
+  n = Aft.GetLineCount()
+  if pOut._DataEnd and n <> records(PvAftQ)
+    aftBad = 1
+    0{PROP:Text} = clip(sciTitle) & ' - the After view shows ' & n & ' lines for ' & records(PvAftQ) & ' After rows: its marks are left off'
+  elsif aftBad
+    aftBad = 0
+    SciPlain()
+  end
+  AftMarks()
+
+! ------------------------------------------------------------------------------------
+! the After view's changed lines, as the After list shows them: each filled with its block's change colour, and a
+! dot of that colour, darker, in the margin beside the code. Left off when the view's lines are not the rows.
+AftMarks PROCEDURE()
+i   LONG,AUTO
+mh  LONG,AUTO
+  code
+  if ~aftOn or ~Aft.GetWindowHandle() then return.
+  Aft.MarkerDeleteAll(1)
+  Aft.MarkerDeleteAll(2)
+  Aft.MarkerDefine(1, SC_MARK_BACKGROUND)
+  Aft.MarkerDefine(2, SC_MARK_BACKGROUND)
+  Aft.MarkerSetBack(1, chgColor)
+  Aft.MarkerSetBack(2, chgColor2)
+  AmSetup(Aft)
+  if aftBad then return.
+  loop i = 1 to records(PvAftQ)
+    get(PvAftQ, i)
+    if errorcode() then break.
+    if aq:txt[1] <> '>' then cycle.
+    mh = Aft.MarkerAdd(i - 1, choose(aq:txtBg <> chgColor, 2, 1))
+    mh = Aft.MarkerAdd(i - 1, choose(aq:txtBg <> chgColor, AM:ChgB, AM:ChgA))
+  end
+
+! ------------------------------------------------------------------------------------
+! a control's changed-line dots, none placed yet: a circle of each change colour, darker, in margin 2 - right of the
+! line numbers and of the checks' marks - which holds nothing else and takes no clicks
+AmSetup PROCEDURE(VitSciControl pS)
+  code
+  pS.MarkerDeleteAll(AM:ChgA)
+  pS.MarkerDeleteAll(AM:ChgB)
+  pS.MarkerDefine(AM:ChgA, SC_MARK_CIRCLE)
+  pS.MarkerSetBack(AM:ChgA, DarkenColor(chgColor))
+  pS.MarkerSetFore(AM:ChgA, DarkenColor(DarkenColor(chgColor)))
+  pS.MarkerDefine(AM:ChgB, SC_MARK_CIRCLE)
+  pS.MarkerSetBack(AM:ChgB, DarkenColor(chgColor2))
+  pS.MarkerSetFore(AM:ChgB, DarkenColor(DarkenColor(chgColor2)))
+  pS.SetMarginTypeN(2, SC_MARGIN_SYMBOL)
+  pS.SetMarginWidthN(2, 12)
+  pS.SetMarginMaskN(2, AM:Mask)
+  pS.SetMarginSensitiveN(2, false)
+
+! ------------------------------------------------------------------------------------
+! the After view to After line pA: its caret to the start of the line, and the line on the same row of the screen as
+! the editor's caret line, so the two read side by side. The keyboard stays where it is. Where both panes now stand
+! is noted, so the scrolls this makes are not passed back.
+AftShow PROCEDURE(LONG pA)
+cRow  LONG,AUTO ! the screen row of the editor's caret line, 0 = the top one
+  code
+  if ~aftOn or ~Aft.GetWindowHandle() or pA < 1 then return.
+  progAft = pA
+  cRow = Sci.LineFromPosition(Sci.GetCurrentPos()) - Sci.GetFirstVisibleLine()
+  if cRow < 0 or cRow >= Sci.LinesOnScreen() then cRow = 0. ! the caret line is off the screen: the line at the top
+  Aft.GotoLine(pA - 1)
+  if pA - 1 - cRow > 0 then Aft.SetFirstVisibleLine(pA - 1 - cRow) else Aft.SetFirstVisibleLine(0).
+  scrAft = Aft.GetFirstVisibleLine()
+  scrBef = Sci.GetFirstVisibleLine()
+
+! ------------------------------------------------------------------------------------
+! the caret moved in the After view - a click, an arrow key, Page Up or Down: the editor to the source line aligned
+! with it. A line the view was put on by the program is its own echo and is not passed back.
+AftCaret PROCEDURE()
+ln  LONG,AUTO
+  code
+  if ~aftOn or ~Aft.GetWindowHandle() or ~syncOn or syncLock then return.
+  ln = Aft.LineFromPosition(Aft.GetCurrentPos()) + 1
+  if ln = progAft or ln > records(PvAftQ) then return.
+  syncLock = 1
+  progAft = ln
+  ?AfterList{PROP:Selected} = ln                                     ! the list behind the view keeps the row, for when it shows again
+  SyncPanes(2)                                                       ! the editor to the row's source line (SciGoto)
+  scrAft = Aft.GetFirstVisibleLine()
+  scrBef = Sci.GetFirstVisibleLine()
+  syncLock = 0
+
+! ------------------------------------------------------------------------------------
+! the TEXT under the After view was selected: the keyboard goes on to the view
+AftFocus PROCEDURE()
+  code
+  if ~aftOn or ~Aft.GetWindowHandle() then return.
+  if SciWinGetFocus() <> Aft.GetWindowHandle() then SciWinFocus(Aft.GetWindowHandle()).
+
+! ------------------------------------------------------------------------------------
+! the After view took the keyboard: the TEXT under it becomes the window's field too
+AftKeys PROCEDURE()
+  code
+  if ~aftOn then return.
+  if focus() <> ?AfterSci then select(?AfterSci).
+
+! ------------------------------------------------------------------------------------
+! one pane scrolled - the mouse wheel, the scroll bar, Page Up or Down, a jump: the other pane's first line on
+! screen becomes the line aligned with this pane's first line, through the same line map the caret sync uses (the
+! two panes do not have the same lines). pWhich 1 = the editor scrolled, 2 = the After view. A first line that is
+! the one last noted is our own echo, or a caret sync that has placed both panes already, and is not passed on.
+SciScroll PROCEDURE(BYTE pWhich)
+t   LONG,AUTO   ! the scrolled pane's first visible line, 0-based
+o   LONG,AUTO   ! the other pane's line aligned with it, 1-based; 0 = none
+  code
+  if ~aftOn or ~Aft.GetWindowHandle() or ~Sci.GetWindowHandle() or ~syncOn or scrLock then return.
+  o = 0
+  if pWhich = 1
+    t = Sci.GetFirstVisibleLine()
+    if t = scrBef then return.
+    scrBef = t
+    if t + 1 <= records(PvBefQ)
+      get(PvBefQ, t + 1)
+      if ~errorcode() then o = bq:aln.
+    end
+    if o < 1 or o > records(PvAftQ) then return.
+    scrLock = 1
+    if Aft.GetFirstVisibleLine() <> o - 1 then Aft.SetFirstVisibleLine(o - 1).
+    scrAft = Aft.GetFirstVisibleLine()
+  else
+    t = Aft.GetFirstVisibleLine()
+    if t = scrAft then return.
+    scrAft = t
+    if t + 1 <= records(PvAftQ)
+      get(PvAftQ, t + 1)
+      if ~errorcode() then o = aq:bln.
+    end
+    if o < 1 or o > records(PvBefQ) then return.
+    scrLock = 1
+    if Sci.GetFirstVisibleLine() <> o - 1 then Sci.SetFirstVisibleLine(o - 1).
+    scrBef = Sci.GetFirstVisibleLine()
+  end
+  scrLock = 0
+
+! ------------------------------------------------------------------------------------
+! the Edit source button. On: the editor takes the Before list's place, with the source the preview has
+! and the caret on the line the list had selected. Off: text just typed reaches the preview first, unsaved
+! changes are asked about - No opens the file again as it is on disk - and the list shows again. Text that
+! has no file is not asked about here: it stays, as typed, in the list, and is asked about when it is replaced.
+SciToggle PROCEDURE()
+ln   LONG,AUTO
+bk   BYTE,AUTO
+  code
+  if ~sciHas or ~Sci.GetWindowHandle() then return.
+  if sciOn
+    0{PROP:Timer} = 0
+    SciTyped()
+    ln = Sci.LineFromPosition(Sci.GetCurrentPos()) + 1
+    if ~sciFile
+      if sciNul                                                                          ! SciTyped could not take the text: stopping now would lose what was typed
+        message('The text holds a NUL byte - a character of value 0 - and only the text before it could be kept.' & |
+                '||Editing goes on. Remove that character - Ctrl+Z takes back what was typed last - then stop editing again.', 'VitStyle', ICON:Exclamation)
+        SciWinFocus(Sci.GetWindowHandle())
+        return
+      end
+      if Sci.GetModify() then sciTyped = 1.
+    elsif ~SciMayClose()
+      SciWinFocus(Sci.GetWindowHandle())
+      return
+    end
+    bk = sciBak
+    SciOff()
+    if sciFile and Sci.GetModify()
+      srcBuf.setValue(sciDisk)                                                           ! the refused text goes, also when the file cannot be read again
+      sciLoad = 0
+      LoadSourceFile(sciFile)
+      if ~sciLoad then RefreshPreview().                                                 ! it could not be read: the lists show the text put back
+      sciBak = bk
+    end
+    JumpToLine(ln)
+    select(?BeforeList)
+  else
+    if srcBuf.findByte(0)                                                                ! <null>
+      message('This source holds a NUL byte - a character of value 0. The editor would show, and save, only the text before it, so it is not turned on.' & |
+              '||The Before list shows the whole source.', 'VitStyle', ICON:Exclamation)
+      return
+    end
+    ln = choice(?BeforeList)
+    sciOn = 1
+    hide(?BeforeList)
+    unhide(?BeforeSci)
+    unhide(?SciWideBtn)
+    Sci.SetHide(false)
+    Sci.TakeSized()
+    if aftHas and Aft.GetWindowHandle()                                                  ! the After view in the After list's place: both panes alike
+      aftOn = 1
+      hide(?AfterList)
+      unhide(?AfterSci)
+      Aft.SetHide(false)
+      Aft.TakeSized()
+    end
+    ?SciBtn{PROP:Text} = 'Stop &editing'
+    sciLoad = 1
+    SciPlain()
+    RefreshPreview()
+    if sciLoad then SciShow().                                                           ! an empty source runs no preview: the editor takes it here
+    if ln then JumpToLine(ln).
+    select(?BeforeSci)
+  end
+
+! ------------------------------------------------------------------------------------
+! the editor out of sight and the Before list in its place again. Nothing is asked and nothing is read from
+! the editor: the callers do that first, when it is wanted.
+SciOff PROCEDURE()
+  code
+  0{PROP:Timer} = 0
+  sciJump = 0
+  sciOn = 0
+  sciNul = 0
+  SciPlain()
+  if fndUp then fndUp = 0 ; SciFindLay().
+  Sci.SetHide(true)
+  hide(?BeforeSci)
+  unhide(?BeforeList)
+  if aftOn    ! the After list back, on the row it kept
+    aftOn = 0
+    fndIn = 1
+    aftBad = 0
+    Aft.SetHide(true)
+    hide(?AfterSci)
+    unhide(?AfterList)
+  end
+  ?SciBtn{PROP:Text} = '&Edit source'
+  if sciWide then sciWide = 2 ; SciWide().
+  hide(?SciWideBtn)
+
+! ------------------------------------------------------------------------------------
+! the window's title with no message after it. A message the editor puts in the title - saved, a name with no
+! declaration, a name declared in another file, a file not found, a search with no match, a NUL byte - goes
+! when the next action makes it untrue: another source is loaded, the text is typed into, the editor is
+! turned on or off, a Names row is looked up, a search finds its text, the NUL byte is removed. Before the
+! window is open there is no title to set.
+SciPlain PROCEDURE()
+  code
+  if sciTitle then 0{PROP:Text} = clip(sciTitle).
+
+! ------------------------------------------------------------------------------------
+! the Wide button, shown while the editor is, goes round three widths: the editor in the Before pane's place;
+! over the After pane's room too; and across the whole window, the left column - ?PROMPT1 to ?EffList, none of
+! them ever hidden otherwise - out of sight as well. Then back to the first.
+SciWide PROCEDURE()
+  code
+  if ~sciHas then return.
+  sciWide += 1
+  if sciWide > 2 then sciWide = 0.
+  case sciWide
+  of 0
+    unhide(?PROMPT1, ?EffList)
+    if aftOn
+      unhide(?AfterSci)
+      Aft.SetHide(false)
+    else
+      unhide(?AfterList)
+    end
+    unhide(?AfterHdr)
+    ?SciWideBtn{PROP:Text} = '&Wide'
+  of 1
+    hide(?AfterList)
+    if aftOn then hide(?AfterSci) ; Aft.SetHide(true).
+    if fndIn = 2 then fndIn = 1. ! the find row searches what can be seen: the editor
+    hide(?AfterHdr)
+    ?SciWideBtn{PROP:Text} = 'Full &width'
+  of 2
+    hide(?PROMPT1, ?EffList)
+    ?SciWideBtn{PROP:Text} = 'Normal'
+  end
+  ResizeControls()
+  Sci.TakeSized()
+  if aftOn then Aft.TakeSized().
+
+! ====================================================================================
+! The viewer: a second window, on its own thread, that shows another file read-only at a declaration -
+! where a Ctrl+click in the editor, or a double-click in the Names list, leads to a name this file does
+! not declare. One window, used again for every such jump; Alt+Left and Alt+Right go back and forward
+! through all it has shown, and a view gone back to is the view that was left: the same text, the same
+! lines on screen, the caret and the selection where they were.
+!
+! The engine runs on the main thread only. The viewer's thread has its own window, its own control and
+! its own rows of the cross-reference (SciDeclQ is one a thread), and is handed everything else: a
+! VwMsgT made by one thread and taken by the other, which then owns it - nothing is shared. Who owns a
+! message, and who disposes it, is set out above the Viewer procedure.
+! ------------------------------------------------------------------------------------
+! pFile, as the cross-reference names it, read and given to the viewer at line pLine. pFrom is the file
+! whose cross-reference named it - blank for the file VitStyle shows - and pSeq the reading of it the viewer
+! shows. pSeq -1: pFile is the path itself, to be read as it is.
+ViewerGo PROCEDURE(STRING pFile, LONG pLine, STRING pFrom, LONG pSeq)
+m     &VwMsgT
+st    StringTheory
+ob    StringTheory
+lg    StringTheory
+fl    StringTheory
+dir   CSTRING(261)
+pth   CSTRING(261),AUTO
+k     LONG,AUTO
+known LONG ! 1 = pth is where the file was read from: no folder is tried
+  code
+  if ~sciHas or ~pFile then return.
+  if ~pFrom and ~ViewerUp() then free(VwIncQ).                  ! no viewer: nothing it showed can ask again
+  m &= new VwMsgT
+  m.line = pLine
+  dir = choose(~pFrom, sciFile, clip(pFrom))
+  loop k = len(dir) to 1 by -1
+    if dir[k] = '\' or dir[k] = '/' then break.
+  end
+  dir = sub(dir, 1, k)
+  pth = clip(pFile)
+  if pSeq < 0
+    known = 1
+  elsif ~pFrom                                          ! an INCLUDEd file: where the cross-reference read it from
+    loop k = 1 to records(eng.xrefIncs)
+      get(eng.xrefIncs, k)
+      if errorcode() then break.
+      if eng.xrefIncs.nameU <> upper(pFile) then cycle.
+      if len(clip(eng.xrefIncs.path)) <= 260 and exists(clip(eng.xrefIncs.path)) then pth = clip(eng.xrefIncs.path) ; known = 1.
+      break
+    end
+  else                                                  ! named by the file the viewer shows: that file's own INCLUDE list
+    vwi:seq = pSeq
+    vwi:nameU = upper(pFile)
+    get(VwIncQ, vwi:seq, vwi:nameU)
+    if ~errorcode()
+      if len(clip(vwi:path)) <= 260 and exists(clip(vwi:path)) then pth = clip(vwi:path) ; known = 1.
+    end
+  end
+  if ~pFrom and ~known and eng.progShown and upper(fl.FileNameOnly(clip(eng.progShown), true)) = upper(pth)
+    pth = clip(eng.progShown)
+    known = exists(pth)
+  end
+  if ~known and dir and exists(dir & pth) then pth = dir & pth. ! the folder of the file shown first, then the working folder
+  if ~exists(pth)
+    m.err = clip(pFile) & ' was not found'
+  elsif ~st.LoadFile(pth) and (st.winErrorCode or ~FileNoBytes(pth))
+    m.err = 'Could not open ' & pth
+  elsif st.findByte(0)                                          ! <null>
+    m.err = pth & ' holds a NUL byte and cannot be shown'
+  else
+    m.path = pth
+    m.txt &= new CSTRING(st._DataEnd + 1)
+    if st._DataEnd then m.txt = st.getValue() else m.txt = ''.
+    if ~vwEngOk
+      vwEng.Init(rl)
+      vwEng.progressFn = ''
+      vwEngOk = 1
+    end
+    vwEng.xref = 1
+    vwEng.previewFile = pth
+    vwEng.xrefOut.free()
+    if st._DataEnd then vwEng.TransformText(st, ob, lg) else free(vwEng.xrefIncs).
+    ! this reading's INCLUDE list, kept: a jump from it later looks there. The viewer keeps an earlier text of a
+    ! changed file, and a jump from that one looks in the list of its own reading
+    vwSeq += 1
+    m.seq = vwSeq
+    loop k = 1 to records(vwEng.xrefIncs)
+      get(vwEng.xrefIncs, k)
+      if errorcode() then break.
+      vwi:seq = vwSeq
+      vwi:nameU = vwEng.xrefIncs.nameU
+      get(VwIncQ, vwi:seq, vwi:nameU)
+      if errorcode()
+        vwi:seq = vwSeq
+        vwi:nameU = vwEng.xrefIncs.nameU
+        vwi:path = vwEng.xrefIncs.path
+        add(VwIncQ, vwi:seq, vwi:nameU)
+      else
+        vwi:path = vwEng.xrefIncs.path
+        put(VwIncQ)
+      end
+    end
+    if st._DataEnd and vwEng.progAsked and vwEng.progOk         ! a MEMBER file: the program module it names, as it was read
+      vwi:seq = vwSeq
+      vwi:nameU = upper(fl.FileNameOnly(clip(vwEng.progShown), true))
+      get(VwIncQ, vwi:seq, vwi:nameU)
+      if errorcode()
+        vwi:seq = vwSeq
+        vwi:nameU = upper(fl.FileNameOnly(clip(vwEng.progShown), true))
+        vwi:path = vwEng.progShown
+        add(VwIncQ, vwi:seq, vwi:nameU)
+      end
+    end
+    m.xrf &= new CSTRING(vwEng.xrefOut._DataEnd + 1)
+    if vwEng.xrefOut._DataEnd then m.xrf = vwEng.xrefOut.getValue() else m.xrf = ''.
+  end
+  if ViewerUp()
+    VwPut(VW:Show, address(m))
+    notify(VW:Show, vwThread)
+    return
+  end
+  if m.err
+    0{PROP:Text} = clip(sciTitle) & ' - ' & m.err
+    dispose(m)
+    return
+  end
+  if vwW < 1                                                    ! never shown: the right half of this window, inside the screen
+    vwW = 0{PROP:Width} / 2 - 6
+    vwH = 0{PROP:Height} - 24
+    vwX = 0{PROP:Xpos} + 0{PROP:Width} / 2
+    vwY = 0{PROP:Ypos} + 4
+    if vwY < 4 then vwY = 4.
+  end
+  vwOwn = W{PROP:Handle}
+  ! being made: ViewerUp says yes until the viewer puts its window there
+  SciSetProp(vwOwn, vwProp, 1)
+  ! in its box before the thread is started: the viewer takes it as it starts
+  VwPut(VW:Show, address(m))
+  ! twice the main thread's stack: a Regex search calls itself deeply
+  vwThread = start(Viewer, 2097152)
+  if ~vwThread then SciRemoveProp(vwOwn, vwProp).
+
+! ------------------------------------------------------------------------------------
+! 1 = the viewer's window is there to be told something, or is being made. The viewer says that it has closed by
+! NOTIFY, and that word is lost when it arrives while another window of this thread has the events - the
+! Workbench, a message. So Windows is asked about the window itself: the viewer leaves its handle as the
+! property vwProp of the main window and takes it away as it closes.
+ViewerUp PROCEDURE()
+h     UNSIGNED,AUTO
+  code
+  if ~vwThread then return 0.
+  h = SciGetProp(W{PROP:Handle}, vwProp)
+  if h = 1 then return 1.
+  if h
+    if SciIsWindow(h) then return 1.
+    SciRemoveProp(W{PROP:Handle}, vwProp)
+  end
+  vwThread = 0
+  return 0
+
+! ------------------------------------------------------------------------------------
+! word from the viewer: a file it wants, or that it has closed
+ViewerNote PROCEDURE()
+cd    UNSIGNED ! no AUTO: may be read before it is set
+th    SIGNED   ! no AUTO: may be read before it is set
+pa    LONG     ! no AUTO: may be read before it is set
+m     &VwMsgT
+  code
+  if ~notification(cd, th, pa) then return.
+  case cd
+  of VW:Need   orof VW:Moved
+    ! the place box on either; a file wanted only on its own word - a Need whose word was lost is never
+    ! carried out at a later move (VwPut disposes it when the next one comes)
+    pa = VwTake(VW:Moved)
+    if pa
+      m &= (pa)
+      vwX = m.x
+      vwY = m.y
+      vwW = m.w
+      vwH = m.h
+      VwFree(pa)
+    end
+    pa = choose(cd = VW:Need, VwTake(VW:Need), 0)
+    if pa
+      m &= (pa)
+      ViewerGo(m.path, m.line, m.from, m.seq)
+      VwFree(pa)
+    end
+  of VW:Closed ! a viewer has closed - another may be open by now
+    if ~ViewerUp() then SaveUiPrefs().
+  end
+
+! ------------------------------------------------------------------------------------
+! a VwMsgT, by its address, into the box of its kind, for the other thread to take. One that still waits
+! there was never taken: it is disposed, and the newer one has its place. Once the main thread is ending
+! nothing is kept: the message is disposed at once.
+VwPut PROCEDURE(LONG pKind, LONG pMsg)
+old   LONG,AUTO
+  code
+  vwLock.Wait()
+  if vwQuit
+    old = pMsg
+  else
+    old = vwBox[pKind]
+    vwBox[pKind] = pMsg
+  end
+  vwLock.Release()
+  VwFree(old)
+
+! ------------------------------------------------------------------------------------
+! the VwMsgT that waits in a box, by its address; the box is then empty and the caller owns the message.
+! 0 = none waits.
+VwTake PROCEDURE(LONG pKind)
+a     LONG,AUTO
+  code
+  vwLock.Wait()
+  a = vwBox[pKind]
+  vwBox[pKind] = 0
+  vwLock.Release()
+  return a
+
+! ------------------------------------------------------------------------------------
+! a VwMsgT disposed, by its address, with the text and the cross-reference it holds; 0 = there is none
+VwFree PROCEDURE(LONG pMsg)
+m     &VwMsgT
+  code
+  if ~pMsg then return.
+  m &= (pMsg)
+  dispose(m.txt)
+  dispose(m.xrf)
+  dispose(m)
+
+! ------------------------------------------------------------------------------------
+! the main thread is ending. What the boxes hold is disposed - where the viewer's window was last is read
+! first, for the next run - and from now on VwPut keeps nothing. The lock itself is left: the viewer's
+! thread may still be closing.
+VwEnd PROCEDURE()
+k     LONG,AUTO
+pa    LONG,AUTO
+a     LONG,DIM(4)
+m     &VwMsgT
+  code
+  vwLock.Wait()
+  vwQuit = 1
+  loop k = 1 to 4
+    a[k] = vwBox[k]
+    vwBox[k] = 0
+  end
+  vwLock.Release()
+  pa = a[VW:Moved]
+  if pa
+    m &= (pa)
+    vwX = m.x
+    vwY = m.y
+    vwW = m.w
+    vwH = m.h
+  end
+  loop k = 1 to 4
+    VwFree(a[k])
+  end
+
+! ------------------------------------------------------------------------------------
+! a double-click on a Names row whose name another file declares: that file, in the viewer
+NameOther PROCEDURE()
+j     LONG,AUTO
+p     LONG,AUTO
+r     CSTRING(256)
+  code
+  j = 0
+  loop  ! the last one of the row: a name may end in the word
+    p = instring('declared  ', nq:txt, 1, j + 1)
+    if ~p then break.
+    j = p
+  end
+  p = 0
+  if ~j then return.
+  r = clip(sub(nq:txt, j + 10, 255))
+  loop j = 1 to len(r)
+    if r[j] = ':' then p = j.
+  end
+  if p < 2 or p = len(r) then return.
+  SciPlain()
+  ViewerGo(sub(r, 1, p - 1), sub(r, p + 1, len(r) - p), '', 0)
+
+! ------------------------------------------------------------------------------------
+! Who owns a VwMsgT. The thread that sends a message makes it with NEW. It is never handed over by its
+! address in a NOTIFY, because a NOTIFY can be lost: the other thread has gone, or a message box or the
+! Workbench has its events. The sender puts the message in the box of its kind (VwPut) and then sends a
+! NOTIFY that carries nothing; the receiver takes what the box holds (VwTake). A box is looked in and
+! changed under vwLock only, so a message is in one place at a time:
+!
+!   with the sender, from NEW to VwPut         - no other thread knows of it
+!   in the box, from VwPut to VwTake           - neither thread uses it
+!   with the receiver, from VwTake to DISPOSE  - the sender has let go of it
+!
+! Each message is disposed once, by whoever has it last:
+!
+!   VW:Show   ViewerGo makes it, on the main thread. The viewer takes it as it starts, at its window's first
+!             event and at each NOTIFY, and Take disposes it; its text and cross-reference go into FilesQ,
+!             which the viewer disposes as it closes. One taken before the window is made waits in m: a
+!             newer one takes its place and the older is disposed; one still in m as the viewer closes is
+!             disposed there.
+!   VW:Need   The viewer's Click makes it. ViewerNote, on the main thread, takes it and disposes it when
+!             ViewerGo has read the file it names.
+!   VW:Moved  The viewer makes it when its window is moved or sized. ViewerNote takes it and disposes it.
+!
+! A message that nobody takes stays in its box: the viewer closed first, its thread could not be started,
+! or the NOTIFY was lost. The next VwPut of that kind disposes it and puts the newer one in its place. As
+! the main thread ends VwEnd disposes what the boxes hold, and after that VwPut disposes whatever it is
+! given. The viewer never looks in the VW:Show box once its window is closing, so it cannot take a message
+! meant for the viewer that is opened next.
+! ------------------------------------------------------------------------------------
+! the viewer's window and all it does. Its first VwMsgT waits in the VW:Show box as it starts; a NOTIFY says
+! when another is there.
+Viewer PROCEDURE()
+m       &VwMsgT
+mv      &VwMsgT
+Vw      VitSciControl
+st      StringTheory
+wd      StringTheory
+cur     LONG           ! the step of HistQ shown
+shown   LONG           ! the row of FilesQ whose text the control holds
+jmp     LONG           ! a Ctrl+click's line, gone to once the mouse button is up
+jf      LONG           !   and the file it is in: the row of FilesQ shown then
+dir     LONG
+fi      LONG
+ln      LONG
+k       LONG,AUTO
+cd      UNSIGNED,AUTO
+th      SIGNED,AUTO
+pa      LONG,AUTO
+hp      LONG
+hm      LONG
+fvUp    BYTE           ! the find row is showing
+fvTxt   STRING(200)    ! the text to find
+fvZ     CSTRING(201)   ! the text to find, exactly as typed (FndBox)
+fvW     LONG           ! the width of the find box
+fvCase  BYTE
+fvWord  BYTE
+fvRx    BYTE
+fvMsg   STRING(120)    ! what the last search said
+fvDir   LONG
+fvY     LONG
+own     UNSIGNED,AUTO  ! the main window
+FilesQ  QUEUE,PRE(vf)  ! every file shown, kept while the window is open
+pathU     CSTRING(261)
+path      CSTRING(261)
+seq       LONG         ! the reading its cross-reference is from
+txt       &CSTRING
+xrf       &CSTRING     ! its cross-reference, as the engine wrote it
+        END
+HistQ   QUEUE,PRE(vh)  ! the steps Alt+Left and Alt+Right go through
+file      LONG         ! a row of FilesQ
+line      LONG         ! the line a new step goes to
+top       LONG         ! once the step has been left: the first line on screen (-1 before)
+pos       LONG         !   the caret
+anchor    LONG         !   and where the selection starts
+        END
+VwWin WINDOW('VitStyle viewer'),AT(,,420,300),GRAY,SYSTEM,MAX,RESIZE,IMM,FONT('Segoe UI',9)
+    TEXT,AT(0,0,420,300),USE(?VwSci)
+    ! the find row, in the order Tab goes through it; the routine Lay places it
+    PROMPT('Find'),AT(2,262),USE(?fvPrompt),HIDE
+    ENTRY(@s200),AT(24,260,110,12),USE(fvTxt),IMM,HIDE,ALRT(EnterKey),ALRT(CtrlF),ALRT(F3Key),ALRT(ShiftF3),ALRT(EscKey)
+    BUTTON('Next'),AT(176,260,28,12),USE(?fvNextBtn),HIDE,ALRT(CtrlF),ALRT(F3Key),ALRT(ShiftF3),ALRT(EscKey)
+    BUTTON('Previous'),AT(136,260,38,12),USE(?fvPrevBtn),HIDE,ALRT(CtrlF),ALRT(F3Key),ALRT(ShiftF3),ALRT(EscKey)
+    CHECK('Match case'),AT(2,274,50,12),USE(fvCase),HIDE,ALRT(CtrlF),ALRT(F3Key),ALRT(ShiftF3),ALRT(EscKey)
+    CHECK('Whole word'),AT(54,274,52,12),USE(fvWord),HIDE,ALRT(CtrlF),ALRT(F3Key),ALRT(ShiftF3),ALRT(EscKey)
+    CHECK('Regex'),AT(108,274,36,12),USE(fvRx),HIDE,ALRT(CtrlF),ALRT(F3Key),ALRT(ShiftF3),ALRT(EscKey)
+    BUTTON('X'),AT(206,260,14,12),USE(?fvCloseBtn),HIDE,TIP('Close the find row - Esc'),ALRT(CtrlF),ALRT(F3Key),ALRT(ShiftF3),ALRT(EscKey)
+    STRING(@s120),AT(2,288,416,10),USE(fvMsg),HIDE
+  END
+  code
+  pa = VwTake(VW:Show)
+  m &= (pa)
+  own = vwOwn
+  open(VwWin)
+  SciSetProp(own, vwProp, 0{PROP:Handle})
+  if vwW > 0
+    0{PROP:Xpos} = vwX
+    0{PROP:Ypos} = vwY
+    0{PROP:Width} = vwW
+    0{PROP:Height} = vwH
+  end
+  if ~SciMonitor(0{PROP:Handle}, 0) ! on no screen now - the one it was on has gone: where it can be seen
+    0{PROP:Xpos} = 8
+    0{PROP:Ypos} = 8
+  end
+  ?VwSci{PROP:Width} = 0{PROP:Width}
+  ?VwSci{PROP:Height} = 0{PROP:Height}
+  if Vw.Init(VwWin, ?VwSci, 1002) <> Level:Benign
+    VwFree(pa)
+    SciRemoveProp(own, vwProp)
+    close(VwWin)
+    notify(VW:Closed, 1)
+    return
+  end
+  SciSetWinLong(?VwSci{PROP:Handle}, -16, bor(SciGetWinLong(?VwSci{PROP:Handle}, -16), 04000000h))
+  accept
+    Vw.TakeEvent()
+    case event()
+    of EVENT:OpenWindow
+      if ~Vw.GetWindowHandle()      ! the control's window was not made: nothing can be shown
+        if ~m &= NULL
+          dispose(m.txt)
+          dispose(m.xrf)
+          dispose(m)
+          m &= NULL
+        end
+        post(EVENT:CloseWindow)
+        cycle
+      end
+      SciStyle(Vw)
+      Vw.SetReadOnly(true)
+      do Inbox                      ! a newer one may wait: its NOTIFY found no window to go to
+      do Take
+    of EVENT:Notify
+      if notification(cd, th, pa) and cd = VW:Show then do Inbox.
+    of SCIEV:Click
+      if field() = ?VwSci and SciName(Vw) then do Click.
+    of EVENT:Timer
+      0{PROP:Timer} = 0
+      if jmp then do Hop.
+    of SCIEV:Back
+      dir = -1
+      do Back
+    of SCIEV:Forward
+      dir = 1
+      do Back
+    of SCIEV:Find
+      do FindShow
+    of SCIEV:FindNext
+      fvDir = 1
+      do FindGo
+    of SCIEV:FindPrev
+      fvDir = -1
+      do FindGo
+    of SCIEV:Esc
+      do FindHide
+    of EVENT:AlertKey               ! a key in the find row
+      if field() >= ?fvPrompt and field() <= ?fvMsg
+        if field() = ?fvTxt then FndBox(?fvTxt, fvZ, 0).
+        case keycode()
+        of EscKey
+          do FindHide
+        of CtrlF
+          select(?fvTxt)
+        of ShiftF3
+          fvDir = -1
+          do FindGo
+        of F3Key   orof EnterKey
+          fvDir = 1
+          do FindGo
+        end
+      end
+    of EVENT:NewSelection                                                    ! IMM: the find box, as it is typed in
+      if field() = ?fvTxt then FndBox(?fvTxt, fvZ, 1).
+    of EVENT:Accepted
+      case field()
+      of ?fvTxt                                                              ! the keyboard leaves the find box
+        FndBox(?fvTxt, fvZ, 0)
+      of ?fvPrevBtn
+        fvDir = -1
+        do FindGo
+      of ?fvNextBtn
+        fvDir = 1
+        do FindGo
+      of ?fvCloseBtn
+        do FindHide
+      end
+    of SCEN_SETFOCUS
+      if field() = ?VwSci and focus() <> ?VwSci then select(?VwSci).
+    of EVENT:Selected
+      if field() = ?VwSci and SciWinGetFocus() <> Vw.GetWindowHandle() then SciWinFocus(Vw.GetWindowHandle()).
+    of EVENT:Sized       orof EVENT:Maximized orof EVENT:Restored orof EVENT:Moved
+      do Lay
+      if ~0{PROP:Maximize} and ~0{PROP:Iconize}
+        mv &= new VwMsgT
+        mv.x = 0{PROP:Xpos}
+        mv.y = 0{PROP:Ypos}
+        mv.w = 0{PROP:Width}
+        mv.h = 0{PROP:Height}
+        VwPut(VW:Moved, address(mv))
+        mv &= NULL
+        notify(VW:Moved, 1)
+      end
+    of EVENT:CloseWindow
+      break
+    end
+    if Vw.GetWindowHandle() and SciWinGetFocus() = ?VwSci{PROP:Handle} then SciWinFocus(Vw.GetWindowHandle()).
+  end
+  loop k = 1 to records(FilesQ)
+    get(FilesQ, k)
+    if errorcode() then break.
+    dispose(vf:txt)
+    dispose(vf:xrf)
+  end
+  if ~m &= NULL                     ! a file taken and never shown
+    dispose(m.txt)
+    dispose(m.xrf)
+    dispose(m)
+  end
+  Vw.Kill()
+  SciRemoveProp(own, vwProp)
+  close(VwWin)
+  notify(VW:Closed, 1)
+  return
+
+! ---- the message that waits in the VW:Show box, if there is one, in place of one taken and not yet shown
+Inbox routine
+  pa = VwTake(VW:Show)
+  if ~pa then exit.
+  if ~m &= NULL    ! taken before the window was made, and never shown
+    dispose(m.txt)
+    dispose(m.xrf)
+    dispose(m)
+  end
+  m &= (pa)
+  if Vw.GetWindowHandle() then do Take.
+
+! ---- a message from the main thread: a file to show at a line, or why it could not be
+Take routine
+  if m &= NULL then exit.
+  if m.err
+    0{PROP:Text} = 'VitStyle viewer - ' & m.err
+    dispose(m)
+    m &= NULL
+    do Front
+    exit
+  end
+  do Keep
+  fi = 0
+  loop k = records(FilesQ) to 1 by -1 ! the newest text kept of that file
+    get(FilesQ, k)
+    if errorcode() then break.
+    if vf:pathU = upper(m.path)
+      fi = k
+      break
+    end
+  end
+  if fi and vf:txt = m.txt            ! kept already, the same text: the kept one stays, so its earlier views do. A changed text is kept beside it
+    dispose(m.txt)
+    dispose(vf:xrf)                   ! the cross-reference is the new one: a file it INCLUDEs may have changed
+    vf:xrf &= m.xrf
+    vf:seq = m.seq
+    put(FilesQ)
+    if shown = fi
+      st.setValue(vf:xrf)
+      SciRows(st)
+    end
+  else
+    clear(FilesQ)
+    vf:pathU = upper(m.path)
+    vf:path = m.path
+    vf:seq = m.seq
+    vf:txt &= m.txt
+    vf:xrf &= m.xrf
+    add(FilesQ)
+    fi = records(FilesQ)
+  end
+  ln = m.line
+  dispose(m)
+  m &= NULL
+  do Push
+  do Paint
+  do Front
+
+! ---- a jump from the main window is a request to see this one: off the task bar if it is there, in front
+! ---- of the main window, and the keyboard in its text - as when the window is first opened
+Front routine
+  if 0{PROP:Iconize} then 0{PROP:Iconize} = 0.
+  0{PROP:Active} = 1
+  select(?VwSci)
+  if Vw.GetWindowHandle() then SciWinFocus(Vw.GetWindowHandle()).
+
+! ---- the view being left, written into its step
+Keep routine
+  if ~cur then exit.
+  get(HistQ, cur)
+  if errorcode() then exit.
+  vh:top = Vw.GetFirstVisibleLine()
+  vh:pos = Vw.GetCurrentPos()
+  vh:anchor = Vw.GetAnchor()
+  put(HistQ)
+
+! ---- a new step after the one shown, to line ln of file fi; the steps that were ahead of it go
+Push routine
+  loop while records(HistQ) > cur
+    get(HistQ, records(HistQ))
+    delete(HistQ)
+  end
+  clear(HistQ)
+  vh:file = fi
+  vh:line = ln
+  vh:top = -1
+  add(HistQ)
+  cur = records(HistQ)
+
+! ---- a Ctrl+click on a name this file declares: a new step in the same file
+Hop routine
+  if jf <> shown then jmp = 0 ; exit. ! another file came in before the timer: the line was the other's
+  do Keep
+  fi = shown
+  ln = jmp
+  jmp = 0
+  do Push
+  do Paint
+
+! ---- Alt+Left (dir -1) and Alt+Right (1)
+Back routine
+  if cur + dir < 1 or cur + dir > records(HistQ) then exit.
+  do Keep
+  cur += dir
+  do Paint
+
+! ---- the step cur on screen: a new one at its line, one gone back to as it was left
+Paint routine
+  get(HistQ, cur)
+  if errorcode() then exit.
+  get(FilesQ, vh:file)
+  if errorcode() then exit.
+  if shown <> vh:file
+    Vw.SetReadOnly(false)
+    Vw.SetText(vf:txt)
+    Vw.EmptyUndoBuffer()
+    Vw.SetReadOnly(true)
+    st.setValue(vf:xrf)
+    SciRows(st)
+    shown = vh:file
+  end
+  if vh:top < 0
+    Vw.EnsureVisible(vh:line - 1)
+    Vw.GotoLine(vh:line - 1)
+  else
+    Vw.SetSel(vh:anchor, vh:pos)
+    Vw.SetFirstVisibleLine(vh:top)
+  end
+  0{PROP:Text} = 'VitStyle viewer - ' & vf:path & ', line ' & (Vw.LineFromPosition(Vw.GetCurrentPos()) + 1) & ' (read-only)'
+
+! ---- Ctrl+click on a name: its declaration - here, or in a file the main thread is asked for
+Click routine
+  Vw.GetHotSpot(hp, hm)
+  if ~band(hm, SCMOD_CTRL) then exit.
+  fi = SciLook(Vw, hp, wd, 0)
+  if ~wd._DataEnd then exit.
+  get(FilesQ, shown)
+  if ~fi
+    0{PROP:Text} = 'VitStyle viewer - ' & vf:path & ' - ' & wd.getValue() & ': no declaration the cross-reference knows'
+    exit
+  end
+  get(SciDeclQ, fi)
+  Vw.TakeClick()    ! the second press of a double-click is no click of its own
+  if sdq:file
+    mv &= new VwMsgT
+    mv.path = clip(sdq:file)
+    mv.line = sdq:dln
+    mv.from = vf:path
+    mv.seq = vf:seq
+    VwPut(VW:Need, address(mv))
+    mv &= NULL
+    notify(VW:Need, 1)
+    exit
+  end
+  jmp = sdq:dln
+  jf  = shown
+  0{PROP:Timer} = 10
+
+! ---- the control fills the window, less the find row at its foot while that shows: three lines the width of
+! the window - the box and its buttons, the ticks, and what the search said
+Lay routine
+  ?VwSci{PROP:Width} = 0{PROP:Width}
+  ?VwSci{PROP:Height} = 0{PROP:Height} - choose(~fvUp, 0, 42)
+  if fvUp
+    fvY = 0{PROP:Height} - 40
+    fvW = 0{PROP:Width} - 110  ! the box: what the prompt (24) and the buttons (86) leave
+    if fvW < 24 then fvW = 24.
+    ?fvPrompt{PROP:Ypos} = fvY + 2
+    ?fvTxt{PROP:Ypos} = fvY ; ?fvTxt{PROP:Width} = fvW
+    ?fvPrevBtn{PROP:Xpos} = 26 + fvW ; ?fvPrevBtn{PROP:Ypos} = fvY
+    ?fvNextBtn{PROP:Xpos} = 66 + fvW ; ?fvNextBtn{PROP:Ypos} = fvY
+    ?fvCloseBtn{PROP:Xpos} = 96 + fvW ; ?fvCloseBtn{PROP:Ypos} = fvY
+    ?fvCase{PROP:Ypos} = fvY + 14
+    ?fvWord{PROP:Ypos} = fvY + 14
+    ?fvRx{PROP:Ypos} = fvY + 14
+    ?fvMsg{PROP:Ypos} = fvY + 28
+    ?fvMsg{PROP:Width} = 0{PROP:Width} - 4
+  end
+  Vw.TakeSized()
+
+! ---- Ctrl+F: the find row, its box holding the selection or the word at the caret
+FindShow routine
+  if ~Vw.GetWindowHandle() then exit.
+  SciFindSeed(Vw, fvZ)
+  fvTxt = fvZ
+  fvUp = 1
+  fvMsg = ''
+  unhide(?fvPrompt, ?fvMsg)
+  do Lay
+  display(?fvTxt)
+  display(?fvMsg)
+  select(?fvTxt)
+
+! ---- Esc: the find row away, the keyboard back to the text
+FindHide routine
+  if ~fvUp then exit.
+  fvUp = 0
+  hide(?fvPrompt, ?fvMsg)
+  do Lay
+  select(?VwSci)
+
+! ---- Enter, F3 (fvDir 1), Shift+F3 (-1): the next or the previous match; with nothing to look for, the row
+FindGo routine
+  if ~len(fvZ)
+    do FindShow
+    exit
+  end
+  SciFind(Vw, fvZ, fvCase, fvWord, fvRx, fvDir, fvMsg)
+  if fvUp
+    display(?fvMsg)
+  elsif fvMsg
+    0{PROP:Text} = 'VitStyle viewer - ' & fvZ & ': ' & fvMsg
+  end
+
+! ------------------------------------------------------------------------------------
+! the TEXT under the editor was selected: the keyboard goes on to the editor
+SciFocus PROCEDURE()
+  code
+  if ~sciOn then return.
+  if SciWinGetFocus() <> Sci.GetWindowHandle() then SciWinFocus(Sci.GetWindowHandle()).
+
+! ------------------------------------------------------------------------------------
+! the keyboard is in the TEXT that lies under the editor - where the window puts it back when a message, a
+! file dialog or another window closes: on to the editor. Nothing is done while the keyboard is anywhere
+! else: in a list, a button, the find row, a message, another program.
+SciUnder PROCEDURE()
+  code
+  if ~sciOn or ~Sci.GetWindowHandle() then return.
+  if SciWinGetFocus() = ?BeforeSci{PROP:Handle} then SciWinFocus(Sci.GetWindowHandle()).
+  if aftOn and Aft.GetWindowHandle() and SciWinGetFocus() = ?AfterSci{PROP:Handle} then SciWinFocus(Aft.GetWindowHandle()). ! the same for the After view
+
+! ------------------------------------------------------------------------------------
+! JumpToLine with the editor up: both panes to source line pLn without taking the keyboard from it
+SciJump PROCEDURE(LONG pLn)
+a  LONG
+  code
+  if pLn <= records(PvBefQ)
+    progBef = pLn
+    ?BeforeList{PROP:Selected} = pLn
+    SciGoto(pLn)
+    get(PvBefQ, pLn)
+    if ~errorcode() then a = bq:aln.
+  end
+  if ~a then a = pLn.
+  if a <= records(PvAftQ)
+    progAft = a
+    ?AfterList{PROP:Selected} = a
+    AftShow(a)
+  end
+
+! ------------------------------------------------------------------------------------
+! the editor took the keyboard: the TEXT under it becomes the window's field too, so the window
+! does not hand the keyboard back to another control
+SciKeys PROCEDURE()
+  code
+  if focus() <> ?BeforeSci then select(?BeforeSci).
+
+! ------------------------------------------------------------------------------------
+! before a preview run: the run writes the cross-reference for the Names list, and with the editor up
+! for a Ctrl+click too
+SciXref PROCEDURE()
+  code
+  eng.xref = choose(namesOn or sciOn)
+
+! ====================================================================================
+! Find, and find-and-replace, in the editor. Ctrl+F in the editor shows a row under it: the text to find, Match
+! case, Whole word and Regex; Ctrl+H shows the row with a Replace box as well. Enter or F3 goes to the next
+! match, Shift+F3 to the previous one, round the end of the text; Esc takes the row away and gives the keyboard
+! back to the code. A replace changes the text in the editor only - the preview follows it as it follows typing,
+! and nothing is written to the file before Ctrl+S. The viewer window has the same row without the Replace box.
+! Plain text is searched by the control itself; with Regex ticked the text is a VitRegex pattern (RxFind below).
+! ------------------------------------------------------------------------------------
+! an editor control's whole text, into pSt
+SciTextOf PROCEDURE(VitSciControl pS, StringTheory pSt)
+t     &CSTRING
+n     LONG,AUTO
+  code
+  pSt.free()
+  n = pS.GetLength()
+  if ~n then return.
+  t &= new CSTRING(n + 1)
+  pS.GetText(n + 1, t)
+  pSt.setValue(t)
+  dispose(t)
+
+! ------------------------------------------------------------------------------------
+! THE reader of a find row's box: every text looked for or put in comes through here. The text is kept in pZ
+! exactly as it was typed - a space on its end counts, and a box of spaces is not an empty box - which the box's
+! own variable, padded with spaces, cannot say. It is read from the box's window while the keyboard is in it.
+! pTyped 1: the text is being typed, and is taken as it stands. pTyped 0: the box is read for another reason -
+! a key, the keyboard leaving - when it may show the text without the spaces on its end: pZ is kept unless the
+! box holds a different text.
+FndBox PROCEDURE(LONG pFeq, *CSTRING pZ, BYTE pTyped)
+t     CSTRING(256)
+  code
+  SciGetText(pFeq{PROP:Handle}, t, size(t))
+  if len(t) >= size(pZ) then t = t[1 : size(pZ) - 1].
+  if len(t) = size(pZ) - 1 then t = clip(t). ! as long as the box can be: it is showing its variable, padded
+  if pTyped or t <> pZ then pZ = t.
+
+! ------------------------------------------------------------------------------------
+! the text a find row starts with, into pZ: the selection of an editor control when it is within one line, else
+! the word the caret is in. With neither, pZ stays as it was - the text looked for last.
+SciFindSeed PROCEDURE(VitSciControl pS, *CSTRING pZ)
+a     LONG,AUTO
+b     LONG,AUTO
+k     LONG,AUTO
+  code
+  a = pS.GetSelectionStart()
+  b = pS.GetSelectionEnd()
+  if a = b
+    a = pS.WordStartPosition(a, true)
+    b = pS.WordEndPosition(b, true)
+  end
+  if b <= a or b - a >= size(pZ) then return.
+  if pS.LineFromPosition(a) <> pS.LineFromPosition(b) then return.
+  pZ = ''
+  loop k = a to b - 1
+    pZ = pZ & chr(band(pS.GetCharAt(k), 255))
+  end
+
+! ------------------------------------------------------------------------------------
+! the next match (pDir 1) after the selection of an editor control, or the previous one (pDir -1) before it,
+! selected and brought into view; past the end of the text the search goes round. 1 = found. pTxt is looked for
+! exactly as it stands, the spaces on its end too. pMsg says what the user should know: nothing, that the search
+! went round, that there is no match, or why a pattern is refused.
+SciFind PROCEDURE(VitSciControl pS, *CSTRING pTxt, BYTE pCase, BYTE pWord, BYTE pRx, LONG pDir, *STRING pMsg)
+st    StringTheory
+n     LONG,AUTO
+a     LONG,AUTO
+b     LONG,AUTO
+p     LONG,AUTO
+k     LONG,AUTO
+  code
+  pMsg = ''
+  n = len(pTxt)
+  if ~n or ~pS.GetWindowHandle() then return 0.
+  a = pS.GetSelectionStart()
+  b = pS.GetSelectionEnd()
+  if pRx
+    SciTextOf(pS, st)
+    if ~RxFind(st, pTxt, pCase, pWord, choose(pDir > 0, b, a) + 1, pDir, a, b, pMsg) then return 0.
+    a -= 1                                                  ! the editor counts from 0, and its end is the place after the last character
+  else
+    pS.SetSearchFlags(choose(~pCase, 0, SCFIND_MATCHCASE))
+    p = -1
+    loop k = 1 to 2                                         ! from the selection, then round from the far end of the text
+      if pDir > 0
+        pS.SetTargetStart(choose(k = 1, b, 0))
+        pS.SetTargetEnd(pS.GetLength())
+      else
+        pS.SetTargetStart(choose(k = 1, a, pS.GetLength())) ! a start after its end: the control searches backwards
+        pS.SetTargetEnd(0)
+      end
+      p = SciHit(pS, pTxt, pWord)
+      if p >= 0 then break.
+    end
+    if p < 0
+      pMsg = 'Not found'
+      return 0
+    end
+    if k = 2 then pMsg = 'Went round'.
+    a = pS.GetTargetStart()
+    b = pS.GetTargetEnd()
+  end
+  pS.EnsureVisible(pS.LineFromPosition(a))
+  pS.SetSel(a, b)
+  return 1
+
+! ------------------------------------------------------------------------------------
+! Ctrl+F (pRows 1) and Ctrl+H (2) in the editor: the find row shown, its box holding the selection or the word
+! at the caret, and the keyboard in the box
+SciFindShow PROCEDURE(BYTE pRows)
+  code
+  if ~sciOn or ~Sci.GetWindowHandle() then return.
+  if fndIn = 2 and (~aftOn or ~Aft.GetWindowHandle()) then fndIn = 1.
+  if fndIn = 2 ! in the After view: find only - nothing can be replaced there
+    SciFindSeed(Aft, fndZ)
+    fndUp = 1
+  else
+    SciFindSeed(Sci, fndZ)
+    if pRows > fndUp then fndUp = pRows.
+  end
+  fndTxt = fndZ
+  fndMsg = ''
+  SciFindLay()
+  display(?fndTxt)
+  display(?fndMsg)
+  select(?fndTxt)
+
+! ------------------------------------------------------------------------------------
+! Esc: the find row away, the keyboard back to the code
+SciFindHide PROCEDURE()
+  code
+  if ~fndUp then return.
+  fndUp = 0
+  SciFindLay()
+  if fndIn = 2 and aftOn ! the keyboard back to the pane searched
+    select(?AfterSci)
+  elsif sciOn
+    select(?BeforeSci)
+  end
+
+! ------------------------------------------------------------------------------------
+! the find row's controls shown or hidden as fndUp says, and the editor's height to suit (ResizeControls). The
+! controls stand in the window in the order Tab goes through them, the Replace ones among the others.
+SciFindLay PROCEDURE()
+  code
+  if fndUp
+    unhide(?fndPrompt, ?fndTxt)
+    unhide(?fndNextBtn, ?fndPrevBtn)
+    unhide(?fndCase, ?fndMsg)
+  else
+    hide(?fndPrompt, ?fndMsg)
+  end
+  if fndUp = 2
+    unhide(?fndRepPrompt, ?fndRep)
+    unhide(?fndRepBtn, ?fndAllBtn)
+  elsif fndUp
+    hide(?fndRepPrompt, ?fndRep)
+    hide(?fndRepBtn, ?fndAllBtn)
+  end
+  ResizeControls()
+  if sciHas then Sci.TakeSized().
+  if aftOn then Aft.TakeSized().
+
+! ------------------------------------------------------------------------------------
+! the box of the find row that has the keyboard, read (FndBox) - as it is typed in (pTyped 1), at a key, or as
+! the keyboard leaves it
+SciFindRead PROCEDURE(BYTE pTyped)
+  code
+  case field()
+  of ?fndTxt
+    FndBox(?fndTxt, fndZ, pTyped)
+  of ?fndRep
+    FndBox(?fndRep, fndRepZ, pTyped)
+  end
+
+! ------------------------------------------------------------------------------------
+! Enter, F3 (pDir 1) and Shift+F3 (-1): the next or the previous match in the editor. With nothing to look for
+! yet, the row is shown. What the search says goes in the row, or in the window's title when the row is away.
+SciFindGo PROCEDURE(LONG pDir)
+  code
+  if ~sciOn or ~Sci.GetWindowHandle() then return.
+  if ~len(fndZ)
+    SciFindShow(1)
+    return
+  end
+  if fndIn = 2 and aftOn and Aft.GetWindowHandle()
+    if fndUp = 2 then fndUp = 1 ; SciFindLay().    ! the row searches the After view: find only, no Replace
+    SciFind(Aft, fndZ, fndCase, fndWord, fndRx, pDir, fndMsg)
+  else
+    SciFind(Sci, fndZ, fndCase, fndWord, fndRx, pDir, fndMsg)
+  end
+  if fndUp
+    display(?fndMsg)
+  elsif fndMsg
+    0{PROP:Text} = clip(sciTitle) & ' - ' & fndZ & ': ' & fndMsg
+  else
+    SciPlain()
+  end
+
+! ------------------------------------------------------------------------------------
+! a key pressed in the find row
+SciFindKey PROCEDURE()
+  code
+  SciFindRead(0)
+  case keycode()
+  of EscKey
+    SciFindHide()
+  of F3Key
+    SciFindGo(1)
+  of ShiftF3
+    SciFindGo(-1)
+  of EnterKey
+    if field() = ?fndRep then SciRepl(0) else SciFindGo(1).
+  of CtrlF
+    select(?fndTxt)
+  of CtrlH
+    if fndIn = 2 ! the After view: no Replace
+      select(?fndTxt)
+    else
+      if fndUp < 2
+        fndUp = 2
+        SciFindLay()
+      end
+      select(?fndRep)
+    end
+  end
+
+! ------------------------------------------------------------------------------------
+! the control's own search of pTxt in its target, as SearchInTarget: the place found, -1 for none. With pWord a
+! match with a character of a name just before or just after it is passed over and the search goes on, so Whole
+! word means here what it means with Regex and in Find in all files. The search moves on at every pass, so it ends.
+SciHit PROCEDURE(VitSciControl pS, *CSTRING pTxt, BYTE pWord)
+lim   LONG,AUTO
+back  BYTE,AUTO
+p     LONG,AUTO
+was   LONG,AUTO
+  code
+  back = choose(pS.GetTargetStart() > pS.GetTargetEnd())
+  lim = pS.GetTargetEnd()
+  was = choose(back = 1, pS.GetTargetStart() + 1, pS.GetTargetStart() - 1)
+  loop
+    p = pS.SearchInTarget(len(pTxt), pTxt)
+    if p < 0 or ~pWord then return p.
+    if back and p >= was then return -1.
+    if ~back and p <= was then return -1.
+    if ~SciWordAt(pS, p - 1) and ~SciWordAt(pS, pS.GetTargetEnd()) then return p.
+    was = p
+    if back
+      if p <= lim then return -1.
+      pS.SetTargetStart(p)
+    else
+      if p + 1 >= lim then return -1.
+      pS.SetTargetStart(p + 1)
+    end
+    pS.SetTargetEnd(lim)
+  end
+
+! ------------------------------------------------------------------------------------
+! 1 = the character at pPos (from 0) of the control's text is one of a name: a letter, a digit, _ or : (sciWords);
+! 0 = it is not, or there is no character there
+SciWordAt PROCEDURE(VitSciControl pS, LONG pPos)
+  code
+  if pPos < 0 or pPos >= pS.GetLength() then return 0.
+  return choose(instring(chr(band(pS.GetCharAt(pPos), 255)), sciWords, 1, 1) > 0)
+
+! ------------------------------------------------------------------------------------
+! the editor's target replaced by pSt; returns the length put there
+SciPutTarget PROCEDURE(StringTheory pSt)
+z     &CSTRING
+n     LONG,AUTO
+  code
+  z &= new CSTRING(pSt._DataEnd + 1)
+  if pSt._DataEnd then z = pSt.getValue() else z = ''.
+  n = Sci.ReplaceTarget(pSt._DataEnd, z)
+  dispose(z)
+  return n
+
+! ------------------------------------------------------------------------------------
+! Replace (pAll 0): the selection, when it is a match exactly, is replaced; then - and when it is not one - the
+! next match is selected. Replace all (1): every match in the text, as ONE step for Ctrl+Z. The editor's text
+! changes and nothing else: the preview runs again as after typing, and the file is written by Ctrl+S only.
+! Both boxes are used exactly as typed: a Replace box of one space puts a space, an empty one takes the match out.
+SciRepl PROCEDURE(BYTE pAll)
+st    StringTheory
+rp    StringTheory
+out   StringTheory
+! #Removed as not used: n     LONG,AUTO
+a     LONG,AUTO
+b     LONG,AUTO
+p     LONG,AUTO
+cnt   LONG
+ln    LONG,AUTO
+top   LONG,AUTO
+  code
+  if ~sciOn or ~Sci.GetWindowHandle() or fndUp < 2 or fndIn = 2 then return.
+  fndMsg = ''
+  if ~len(fndZ)
+    fndMsg = 'Nothing to find: the Find box is empty'
+    display(?fndMsg)
+    return
+  end
+  if len(fndRepZ) then rp.setValue(fndRepZ).
+  Sci.SetSearchFlags(choose(~fndCase, 0, SCFIND_MATCHCASE))
+  if ~pAll
+    a = Sci.GetSelectionStart()
+    b = Sci.GetSelectionEnd()
+    p = 0
+    if b > a and fndRx
+      SciTextOf(Sci, st)
+      p = RxRepl(st, fndZ, fndCase, fndWord, a + 1, b, rp, out, fndMsg)
+    elsif b > a
+      Sci.SetTargetStart(a)
+      Sci.SetTargetEnd(b)
+      p = choose(SciHit(Sci, fndZ, fndWord) = a and Sci.GetTargetEnd() = b)
+      out.setValue(rp)
+    end
+    if fndMsg                         ! a pattern that is refused, or a match Replace cannot take: said in the row
+      display(?fndMsg)
+      return
+    end
+    if p
+      Sci.SetTargetStart(a)
+      Sci.SetTargetEnd(b)
+      a += SciPutTarget(out)
+      Sci.SetSel(a, a)
+    end
+    SciFindGo(1)
+    return
+  end
+  top = Sci.GetFirstVisibleLine()
+  ln = Sci.LineFromPosition(Sci.GetCurrentPos())
+  if fndRx
+    SciTextOf(Sci, st)
+    if st._DataEnd <> Sci.GetLength() ! a NUL byte: the text was read short, and is never put back short
+      cnt = -1
+      fndMsg = 'Nothing replaced: the text holds a NUL byte'
+    else
+      cnt = RxReplAll(st, fndZ, fndCase, fndWord, rp, fndMsg)
+    end
+    if cnt > 0
+      Sci.BeginUndoAction()
+      Sci.SetTargetStart(0)
+      Sci.SetTargetEnd(Sci.GetLength())
+      SciPutTarget(st)
+      Sci.EndUndoAction()
+    end
+  else
+    Sci.BeginUndoAction()
+    a = 0
+    loop
+      Sci.SetTargetStart(a)
+      Sci.SetTargetEnd(Sci.GetLength())
+      if SciHit(Sci, fndZ, fndWord) < 0 then break.
+      a = Sci.GetTargetStart()
+      a += SciPutTarget(rp)
+      cnt += 1
+    end
+    Sci.EndUndoAction()
+  end
+  if cnt > 0
+    Sci.GotoLine(ln)
+    Sci.SetFirstVisibleLine(top)
+  end
+  if ~fndMsg then fndMsg = choose(cnt > 0, cnt & ' replaced', 'Not found').
+  display(?fndMsg)
+
+! ====================================================================================
+! The Regex tick. EVERY use of the VitRegex class is in the four procedures below. The text is the editor's,
+! as bytes; a position here counts from 1 (the editor's counts from 0) and a match is given by its first and its
+! last character. A match of no characters is never reported: there is nothing to select.
+! ------------------------------------------------------------------------------------
+! pPat compiled into pRx, as the find row means it: ^ and $ are the ends of a line - (?m) - and without Match case
+! upper and lower case are the same - (?i). With Whole word no character of a name - a letter, a digit, _ or :, the
+! word the editor's own search reads (sciWords) - may stand just before or just after a match, so Whole word finds
+! the same with Regex ticked as without: (?<![A-Za-z0-9_:])(?:pattern)(?![A-Za-z0-9_:]), the pattern in a group
+! that takes no number, so $1 in a replacement is still the pattern's own first group. A (?x) pattern that ends in
+! a # comment would hide the closing part in the comment: when the pattern so wrapped is refused and holds a #, it
+! is tried once more with a line feed before the closing part - it ends the comment, and (?x) skips it. 0 = refused,
+! and pMsg says why, in the class's words; a place it names is counted in the pattern as the user typed it.
+RxCompile PROCEDURE(vitRegex pRx, *CSTRING pPat, BYTE pCase, BYTE pWord, *STRING pMsg)
+pt    StringTheory
+i     LONG,AUTO
+j     LONG,AUTO
+pre   LONG,AUTO
+n     LONG
+  code
+  pt.setValue(choose(~pCase, '(?im)', '(?m)'))
+  ! the pattern on its own first: a ) of its own would close the group put round it for Whole word, and what
+  ! follows would run as another pattern - refused on its own, it is refused as it is without Whole word
+  if pWord and ~pRx.compileRegex(pt.getValue() & pPat) then pWord = 0.
+  if pWord then pt.append('(?<<![A-Za-z0-9_:])(?:').
+  pre = pt._DataEnd
+  pt.append(pPat)
+  if pWord then pt.append(')(?![A-Za-z0-9_:])').
+  if pRx.compileRegex(pt) then return 1.
+  pMsg = pRx.lastError.getValue()
+  if pWord and instring('#', pPat, 1, 1) and pPat[len(pPat)] <> '\'
+    pt.insert(pre + len(pPat) + 1, '<10>')
+    if pRx.compileRegex(pt) then return 1.
+  end
+  i = instring('] ', pMsg, 1, 1)                        ! the class's own name, in front of what it says
+  if i then pMsg = sub(pMsg, i + 2, size(pMsg)).
+  i = instring(' in: ', pMsg, 1, 1)                     ! and the pattern, after it
+  if i then pMsg = sub(pMsg, 1, i - 1).
+  i = instring(' at position ', pMsg, 1, 1)             ! a place: less the characters put in front of the pattern
+  if i
+    j = i + 13
+    loop while j <= size(pMsg)
+      if val(pMsg[j]) < 48 or val(pMsg[j]) > 57 then break.
+      n = n * 10 + val(pMsg[j]) - 48
+      j += 1
+    end
+    n -= pre
+    if n > 0 then pMsg = sub(pMsg, 1, i + 12) & n & sub(pMsg, j, size(pMsg)).
+  end
+  pMsg = 'Pattern refused: ' & pMsg
+  return 0
+
+! ------------------------------------------------------------------------------------
+! the match of pPat in pText that is next from position pFrom on (pDir 1), or the last one that ends before
+! pFrom (pDir -1); with none that way, the first, or the last, of the whole text. 1 = found, pS and pE its first
+! and last character. pMsg: nothing, that the search went round, that there is no match, why the pattern is
+! refused, or that the search is given up - the class at its limit of depth, or, forward, this procedure after
+! 2,000 matches of no characters - then nothing is selected. Backward walks the matches from the top one after
+! another, as the class's matchAll finds them, and stops at the first that ends at pFrom or later: no list of every
+! match. Every step of that walk moves on, so it has no such stop: a match of no characters at every place before
+! the caret does not hide a real match among them.
+RxFind PROCEDURE(StringTheory pText, *CSTRING pPat, BYTE pCase, BYTE pWord, LONG pFrom, LONG pDir, *LONG pS, *LONG pE, *STRING pMsg)
+rx    vitRegex
+s     LONG,AUTO
+e     LONG ! no AUTO: handed to the class by address before it is set
+k     LONG,AUTO
+none  LONG
+ls    LONG
+le    LONG
+txt   &STRING
+  code
+  pS = 0
+  pE = 0
+  if ~RxCompile(rx, pPat, pCase, pWord, pMsg) then return 0.
+  if pDir > 0
+    loop k = 1 to 2                                                   ! from the place asked, then round from the top
+      s = choose(k = 1, pFrom, 1)
+      loop while s <= pText._DataEnd and none < 2000                  ! a pattern that keeps matching no characters is given up
+        if len(rx.matchPositions(pText, s, e)) = 0 and ~s then break. ! s and e come back as the match's first and last character; s 0 = none
+        if s and e >= s
+          pS = s
+          pE = e
+          if k = 2 then pMsg = 'Went round'.
+          return 1
+        end
+        none += 1
+        s += 1                                                        ! a match of no characters: on from the next one
+      end
+      if rx.recursionExceeded then break.
+    end
+  else
+    txt &= pText.getValuePtr()
+    s = 1
+    loop while s <= pText._DataEnd                                    ! each step moves on: no match of no characters is counted
+      if len(rx.matchPositions(txt, s, e)) = 0 and ~s then break.
+      if e >= s
+        if e < pFrom
+          pS = s
+          pE = e
+        elsif pS
+          break                                                       ! the matches go on in order: every later one ends later still
+        end
+        ls = s                                                        ! the last so far, for going round
+        le = e
+        s = e + 1
+      else
+        if ~rx.kAnchorPos or rx.matchAttemptStart >= s then s += 1.   ! a match of no characters: on from the next one, as matchAll
+      end
+    end
+    if rx.recursionExceeded                                           ! the walk stops short: none of it is used
+      pS = 0
+      pE = 0
+    elsif pS
+      return 1
+    elsif ls
+      pS = ls
+      pE = le
+      pMsg = 'Went round'
+      return 1
+    end
+  end
+  if rx.recursionExceeded
+    pMsg = 'Search given up: the pattern is too complex for this text'
+  elsif none >= 2000
+    pMsg = 'Search given up: the pattern matches no characters at too many places'
+  else
+    pMsg = 'Not found'
+  end
+  return 0
+
+! ------------------------------------------------------------------------------------
+! what one match is replaced by. pS to pE of pText must be a match of pPat exactly, as RxFind gave it: then pOut
+! is what the class's own replace puts in its place for pRepl - there is one reader of $1, $&, ${name} and $$,
+! the class. The class replaces every match from a place on, so it is asked twice, on two copies of the text:
+! from pS, and from just after pE. Both go on alike after this match, so the two results differ by this match's
+! replacement alone, and its length is the difference. 0 = not a match, or pMsg says why. A pattern with \K has
+! matches that begin after the place their search began, which a search from pS cannot find again: for those
+! pMsg says that Replace all is the way.
+RxRepl PROCEDURE(StringTheory pText, *CSTRING pPat, BYTE pCase, BYTE pWord, LONG pS, LONG pE, StringTheory pRepl, StringTheory pOut, *STRING pMsg)
+rx    vitRegex
+t1    StringTheory
+t2    StringTheory
+s     LONG,AUTO
+e     LONG ! no AUTO: handed to the class by address before it is set
+l     LONG,AUTO
+  code
+  pOut.free()
+  if ~RxCompile(rx, pPat, pCase, pWord, pMsg) then return 0.
+  s = pS
+  if len(rx.matchPositions(pText, s, e)) = 0 or s <> pS or e <> pE
+    if rx.recursionExceeded
+      pMsg = 'Search given up: the pattern is too complex for this text'
+    elsif instring('\K', pPat, 1, 1)
+      pMsg = 'Replace cannot take one match of a pattern with \K: use Replace all'
+    end
+    return 0
+  end
+  t1.setValue(pText)
+  rx.replace(t1, pRepl.getValue(), pS)                  ! this match and all after it
+  if ~rx.recursionExceeded
+    t2.setValue(pText)
+    rx.replace(t2, pRepl.getValue(), pE + 1)            ! all after it
+  end
+  l = t1._DataEnd - t2._DataEnd + pE - pS + 1
+  if rx.recursionExceeded or l < 0 or pS + l - 1 > t1._DataEnd
+    pMsg = 'Search given up: the pattern is too complex for this text'
+    return 0
+  end
+  if l then pOut.setValue(t1.sub(pS, l)).
+  return 1
+
+! ------------------------------------------------------------------------------------
+! every match of pPat in pText replaced by pRepl, by the class's own replace; returns how many, -1 when the
+! pattern is refused or the class gave the search up part of the way (pMsg says which): pText is not to be used then
+RxReplAll PROCEDURE(StringTheory pText, *CSTRING pPat, BYTE pCase, BYTE pWord, StringTheory pRepl, *STRING pMsg)
+rx    vitRegex
+n     LONG,AUTO
+  code
+  if ~RxCompile(rx, pPat, pCase, pWord, pMsg) then return -1.
+  n = rx.replace(pText, pRepl.getValue(), 1)
+  if rx.recursionExceeded
+    pMsg = 'Nothing replaced: the pattern is too complex for this text'
+    return -1
+  end
+  return n
+
+! ====================================================================================
+! Go to a procedure, Find in all files, and the marks the checks leave in the editor's margin take what they need
+! from the window's events here, at the end of each pass of the window's loop: after the window's own handling, so
+! that a list in the Changes list's place follows a reflow that has just been made.
+! ------------------------------------------------------------------------------------
+VmEvent PROCEDURE()
+  code
+  case event()
+  of EVENT:OpenWindow
+    ! Ctrl+G and Ctrl+Shift+F anywhere in the window, the editor too: the window's alert takes the key first.
+    VmAlrt(CtrlG)
+    VmAlrt(CtrlShiftF)
+    ! F1 is not one the window can alert: the runtime keeps it for a help file
+    helpWin = 0{PROP:Handle}
+    if ~helpHook then helpHook = VsSetHook(2, address(HelpKey), 0, VsThisThread()).
+  of EV:Help
+    HelpOpen()
+  of SCIEV:Goto
+    if field() = ?BeforeSci or field() = ?AfterSci then VgOpen(). ! the After view: Ctrl+G acts as in the editor
+  of SCIEV:FindAll
+    if field() = ?BeforeSci or field() = ?AfterSci then FiaRun().
+  of SCN_DWELLSTART
+    if field() = ?BeforeSci then BmDwell(1).
+  of SCN_DWELLEND
+    if field() = ?BeforeSci then BmDwell(0).
+  of SCN_MARGINCLICK
+    if field() = ?BeforeSci then BmClick().
+  of EVENT:AlertKey
+    case keycode()
+    of CtrlG
+      VgOpen()
+    of CtrlShiftF
+      FiaRun()
+    of CtrlA
+      if field() = ?docTxt then TextAll(?docTxt).
+    of MouseLeft2 orof EnterKey
+      if field() = ?FiaList then FiaGo().
+    of EscKey
+      if field() = ?FiaList then FiaHide().
+    end
+  end
+  ! the lines found keep the Changes list's place: they give it back when the Names button changes the list shown,
+  ! and when another source is in the editor; otherwise they follow a reflow
+  if fiaOn
+    if accepted() = ?NamesBtn or fiaSrc <> sciFile
+      FiaHide()
+    else
+      FiaPlace()
+    end
+  end
+
+! ------------------------------------------------------------------------------------
+! Ctrl+A in a TEXT box: all of its text selected, as it is on screen. A TEXT does not do this for itself. Each such box
+! alerts the key on the box alone: alerted for the window, it would be taken from the editor and the After view, which
+! have a Ctrl+A of their own.
+TextAll PROCEDURE(LONG pFeq)
+n   LONG,AUTO
+  code
+  n = SciTextLen(pFeq{PROP:Handle})
+  if ~n then return.
+  pFeq{PROP:SelStart} = 1
+  pFeq{PROP:SelEnd}   = n
+
+! ------------------------------------------------------------------------------------
+! pKey alerted for the whole window, in the first free place of its list of alerted keys: the key comes as
+! EVENT:AlertKey wherever the keyboard is in the window. Alerted already: nothing changes.
+VmAlrt PROCEDURE(LONG pKey)
+k     LONG,AUTO
+  code
+  loop k = 1 to 255
+    if 0{PROP:Alrt, k} = pKey then return.
+    if 0{PROP:Alrt, k} = 0   ! a property reads as text: a free place is '0', which is not blank
+      0{PROP:Alrt, k} = pKey
+      return
+    end
+  end
+
+! ====================================================================================
+! HELP (the Help button, or F1 anywhere in the window): a list of topics on the left, and what the picked one says
+! on the right. Esc or Close closes it, and the keyboard goes back to where it was.
+! ------------------------------------------------------------------------------------
+HelpOpen PROCEDURE()
+st      StringTheory
+helpTxt STRING(3000),AUTO
+HelpW WINDOW('VitStyle help'),AT(,,440,270),CENTER,MODAL,SYSTEM,GRAY,FONT('Segoe UI',10),ALRT(EscKey)
+       LIST,AT(6,6,92,238),USE(?helpList),FROM('Start here|The buttons|Editing your code|Find and replace|Finding your way|Making more room|All the keys')
+       TEXT,AT(102,6,332,238),USE(helpTxt),VSCROLL,READONLY,ALRT(CtrlA)
+       BUTTON('Close'),AT(390,250,44,14),USE(?helpClose)
+     END
+  code
+  open(HelpW)
+  ?helpList{PROP:Selected} = 1
+  do Shown
+  accept
+    case event()
+    of EVENT:OpenWindow
+      select(?helpList, 1)
+    of EVENT:NewSelection
+      if field() = ?helpList then do Shown.
+    of EVENT:AlertKey
+      case keycode()
+      of EscKey
+        break
+      of CtrlA
+        TextAll(?helpTxt)
+      end
+    end
+    if accepted() = ?helpClose then break.
+  end
+  close(HelpW)
+  return
+
+! the text of the topic picked
+Shown routine
+  HelpText(choice(?helpList), st)
+  helpTxt = st.getValue()
+  display(?helpTxt)
+
+! ------------------------------------------------------------------------------------
+! Windows calls this for each key of the main thread (WH_KEYBOARD). F1 pressed while the main window is the active one
+! posts EV:Help and goes no further; every other key, and F1 in any other window, is passed on as it came. Bit 31 of
+! pBits is a key let go, bit 30 a key held down.
+HelpKey PROCEDURE(LONG pCode, LONG pKey, LONG pBits)
+  code
+  if pCode < 0 or pKey <> F1Key or VsActiveWin() <> helpWin then return VsNextHook(helpHook, pCode, pKey, pBits).
+  if ~band(pBits, 0C0000000h) and ~pCode then post(EV:Help, , 1).
+  return 1
+
+! ------------------------------------------------------------------------------------
+! what the help says on topic pTopic, by its place in the list of HelpOpen, into pTo
+HelpText PROCEDURE(LONG pTopic, StringTheory pTo)
+  code
+  pTo.free()
+  case pTopic
+  of 1 ! Start here
+    pTo.append('WHAT VITSTYLE IS FOR<13,10>')
+    pTo.append('VitStyle shows you what VitTransform would do to your code, before you let it. Your code is on the ')
+    pTo.append('left (Before). The same code after the changes is on the right (After).<13,10,13,10>')
+    pTo.append('YOUR FILE IS SAFE<13,10>')
+    pTo.append('Your file on disk changes only if you press Edit source and then save it. Everything else is ')
+    pTo.append('just a preview.<13,10,13,10>')
+    pTo.append('FIRST STEPS<13,10>')
+    pTo.append('1. Press Open file... and pick one of your .clw or .inc files.<13,10>')
+    pTo.append('2. Pick a style in the Style list, then press Apply.<13,10>')
+    pTo.append('3. Look at the coloured lines. Those are the lines that change.<13,10>')
+    pTo.append('4. Click a row in the Changes list at the bottom. Both sides jump to that line.<13,10>')
+    pTo.append('5. Don''t like a change? Find its group in the list on the left and double-click it to turn it off.<13,10>')
+    pTo.append('6. Press Save... to keep your choices under a name. VitStyle then shows you the command that runs ')
+    pTo.append('VitTransform with those choices.<13,10,13,10>')
+    pTo.append('To close this help, press Esc. To open it again, press F1.')
+  of 2 ! The buttons
+    pTo.append('AT THE TOP LEFT<13,10>')
+    pTo.append('Apply - use the style picked in the Style list.<13,10>')
+    pTo.append('Help - this window. F1 opens it too.<13,10,13,10>')
+    pTo.append('UNDER THE LIST OF GROUPS<13,10>')
+    pTo.append('Toggle - turn the highlighted group on or off. A double-click on the group does the same.<13,10>')
+    pTo.append('Align... - choose how comments and declarations are lined up.<13,10>')
+    pTo.append('Save... - keep your choices under a name of your own.<13,10>')
+    pTo.append('Bench... - write and test a rule of your own.<13,10>')
+    pTo.append('Close - close VitStyle.<13,10>')
+    pTo.append('Hide layout changes - tick this to see only the real changes. Lines that were only lined up, ')
+    pTo.append('re-indented or split are no longer marked.<13,10,13,10>')
+    pTo.append('ABOVE YOUR CODE<13,10>')
+    pTo.append('Open file... - open one of your files.<13,10>')
+    pTo.append('Demo - bring back the sample code.<13,10>')
+    pTo.append('Paste... - try a few lines of code without opening a file.<13,10>')
+    pTo.append('Edit source - change your code here. See "Editing your code".<13,10>')
+    pTo.append('Wide - give the editor more room. See "Making more room".<13,10,13,10>')
+    pTo.append('ABOVE THE CHANGES LIST<13,10>')
+    pTo.append('Apply this - make the picked change in your code, and no other. It shows only while you edit.<13,10>')
+    pTo.append('Names - list every name in the file, and where it is used. Press it again, now called Changes, to go ')
+    pTo.append('back.<13,10>')
+    pTo.append('Chg colour... - pick the two colours of the changed lines.<13,10>')
+    pTo.append('Sort - put the changes in order of line, or of rule.<13,10>')
+    pTo.append('Prev and Next - go to the change before or after.')
+  of 3 ! Editing your code
+    pTo.append('Press Edit source, above your code. Now you can type in the Before side. Half a second after you ')
+    pTo.append('stop typing, the After side catches up.<13,10,13,10>')
+    pTo.append('Ctrl+S - save your file. What is saved is your code as you see it on the left, not the After side. ')
+    pTo.append('The first save also keeps the file as it was, with .bak added to its name.<13,10,13,10>')
+    pTo.append('Ctrl+Z - undo the last thing you did. Press it again to go further back.<13,10>')
+    pTo.append('Ctrl+Y - put back what you just undid.<13,10>')
+    pTo.append('Ctrl+X, Ctrl+C, Ctrl+V - cut, copy and paste.<13,10>')
+    pTo.append('Ctrl+A - select everything.<13,10,13,10>')
+    pTo.append('TO TAKE ONE CHANGE<13,10>')
+    pTo.append('Click it in the Changes list, then press Apply this, or Alt+Y. Only that change is made in your ')
+    pTo.append('code. Ctrl+Z takes it back. Ctrl+S saves it. A row that starts with "layout" cannot be taken on its ')
+    pTo.append('own.<13,10,13,10>')
+    pTo.append('TO TAKE ALL THE CHANGES<13,10>')
+    pTo.append('Run VitTransform on the file. VitStyle does not do that for you.<13,10,13,10>')
+    pTo.append('TO FINISH<13,10>')
+    pTo.append('Press Stop editing. If something is not saved, VitStyle asks you first.<13,10,13,10>')
+    pTo.append('NO EDIT SOURCE BUTTON?<13,10>')
+    pTo.append('Put SciLexer.dll in the same folder as VitStyle.exe, then start VitStyle again.')
+  of 4 ! Find and replace
+    pTo.append('Press Edit source first. Then:<13,10,13,10>')
+    pTo.append('Ctrl+F - find. Type the text and press Enter.<13,10>')
+    pTo.append('F3 - go to the next one.<13,10>')
+    pTo.append('Shift+F3 - go to the one before.<13,10>')
+    pTo.append('Esc - close the find row.<13,10,13,10>')
+    pTo.append('Ctrl+H - find and replace. Type the text to find and the text to put in its place.<13,10>')
+    pTo.append('Replace changes the one that is selected and goes to the next. Replace all changes every one. Ctrl+Z ')
+    pTo.append('takes it back.<13,10,13,10>')
+    pTo.append('THE THREE TICK BOXES<13,10>')
+    pTo.append('Match case - Total and total are not the same.<13,10>')
+    pTo.append('Whole word - find Tot, but not the Tot inside Total.<13,10>')
+    pTo.append('Regex - look for a pattern. For example, \d+ finds any number.<13,10,13,10>')
+    pTo.append('Ctrl+Shift+F - find the text in your file and in the files it INCLUDEs. The lines found are listed ')
+    pTo.append('at the bottom. Double-click one to go there. Esc in that list closes it. Nothing is replaced.')
+  of 5 ! Finding your way
+    pTo.append('Ctrl+click a name - go to the line that declares it. Hold Ctrl and click a variable, a field, a ')
+    pTo.append('procedure or a routine. If another file declares it, that file opens in a second window, for reading ')
+    pTo.append('only. This works after you press Edit source.<13,10,13,10>')
+    pTo.append('Alt+Left - go back to where you were.<13,10>')
+    pTo.append('Alt+Right - go forward again.<13,10,13,10>')
+    pTo.append('Ctrl+G - list the procedures and routines. Type part of a name, then press Enter to go there.<13,10,13,10>')
+    pTo.append('Ctrl+K - show where else the selected lines appear in the file. Esc in the editor goes back to the ')
+    pTo.append('Changes list. This one also needs Edit source.<13,10,13,10>')
+    pTo.append('MARKS BESIDE YOUR CODE<13,10>')
+    pTo.append('While you edit, a red dot means a possible bug, and a blue square means a note or a hint. Rest the ')
+    pTo.append('mouse on it to read what it says.')
+  of 6 ! Making more room
+    pTo.append('The Wide button is above your code, and shows after you press Edit source. Each press makes the next ')
+    pTo.append('change:<13,10,13,10>')
+    pTo.append('Press 1 (Wide) - your code takes the room of the After side too.<13,10>')
+    pTo.append('Press 2 (Full width) - your code takes the whole window.<13,10>')
+    pTo.append('Press 3 (Normal) - everything is back as it was.<13,10,13,10>')
+    pTo.append('Only what you see changes. Your code stays the same.<13,10,13,10>')
+    pTo.append('At full width the Help button is out of sight, but F1 still opens this help.')
+  of 7 ! All the keys
+    pTo.append('F1 - this help<13,10,13,10>')
+    pTo.append('THESE WORK AFTER YOU PRESS EDIT SOURCE<13,10>')
+    pTo.append('Ctrl+S - save your file<13,10>')
+    pTo.append('Ctrl+Z - undo<13,10>')
+    pTo.append('Ctrl+Y - redo<13,10>')
+    pTo.append('Ctrl+X, Ctrl+C, Ctrl+V - cut, copy, paste<13,10>')
+    pTo.append('Ctrl+A - select everything<13,10>')
+    pTo.append('Ctrl+F - find<13,10>')
+    pTo.append('F3 - find the next one<13,10>')
+    pTo.append('Shift+F3 - find the one before<13,10>')
+    pTo.append('Ctrl+H - find and replace<13,10>')
+    pTo.append('Ctrl+Shift+F - find in the INCLUDEd files too<13,10>')
+    pTo.append('Ctrl+click - go to where a name is declared<13,10>')
+    pTo.append('Alt+Left - go back<13,10>')
+    pTo.append('Alt+Right - go forward<13,10>')
+    pTo.append('Ctrl+K - where else these lines appear<13,10>')
+    pTo.append('Alt+Y - make the picked change in your code<13,10>')
+    pTo.append('Esc - close the find row<13,10,13,10>')
+    pTo.append('THIS WORKS AT ANY TIME<13,10>')
+    pTo.append('Ctrl+G - go to a procedure')
+  end
+
+! ====================================================================================
+! Go to a procedure (Ctrl+G): a short list of the procedures, methods and routines of the source, each with the
+! line its header is on, and a box above it: what is typed there narrows the list to the names that hold it, in
+! any case. The list opens on the procedure the caret is in. Enter, Go or a double-click puts the editor's caret
+! on the header line - Alt+Left comes back, as after a Ctrl+click - or, with the editor off, moves the Before list
+! there. Up, Down, Page Up and Page Down in the box move through the list. Esc or Cancel closes it.
+! ------------------------------------------------------------------------------------
+VgOpen PROCEDURE()
+vgFind  STRING(60)
+cur     LONG,AUTO
+r       LONG,AUTO
+pick    LONG
+GoW WINDOW('Go to a procedure'),AT(,,280,222),CENTER,MODAL,SYSTEM,GRAY,FONT('Segoe UI',9),ALRT(EscKey)
+       PROMPT('&Name:'),AT(6,7),USE(?vgPrompt)
+       ENTRY(@s60),AT(34,5,240,12),USE(vgFind),IMM,ALRT(DownKey),ALRT(UpKey),ALRT(PgDnKey),ALRT(PgUpKey),ALRT(EscKey)
+       LIST,AT(6,22,268,174),USE(?vgList),VSCROLL,FROM(VgQ),FONT('Consolas',9),FORMAT('36R(2)~Line~@n6@46L(2)~Kind~@s10@400L(2)~Name~@s160@'),ALRT(MouseLeft2),ALRT(EscKey)
+       PROMPT('0 of 0'),AT(6,205,170,10),USE(?vgCnt)
+       BUTTON('&Go'),AT(184,202,44,14),USE(?vgGo),DEFAULT
+       BUTTON('Cancel'),AT(232,202,42,14),USE(?vgCancel)
+     END
+  code
+  ! the text in the editor reaches the preview's source first, so the lines are the editor's
+  if sciOn and Sci.GetWindowHandle()
+    SciTyped()
+    cur = Sci.LineFromPosition(Sci.GetCurrentPos()) + 1
+  else
+    cur = choice(?BeforeList)
+  end
+  VgScan(srcBuf)
+  open(GoW)
+  r = VgNarrow(vgFind, cur)
+  do Shown
+  accept
+    case event()
+    of EVENT:OpenWindow
+      select(?vgFind)
+    of EVENT:CloseWindow
+      break
+    of EVENT:NewSelection
+      if field() = ?vgFind
+        update(?vgFind)
+        r = VgNarrow(vgFind, 0)
+        do Shown
+      end
+    of EVENT:AlertKey
+      case keycode()
+      of EscKey
+        break
+      of MouseLeft2
+        if field() = ?vgList then pick = choice(?vgList) ; break.
+      of DownKey
+        r = choice(?vgList) + 1
+        do Move
+      of UpKey
+        r = choice(?vgList) - 1
+        do Move
+      of PgDnKey
+        r = choice(?vgList) + 10
+        do Move
+      of PgUpKey
+        r = choice(?vgList) - 10
+        do Move
+      end
+    end
+    case accepted()
+    of ?vgGo
+      pick = choice(?vgList)
+      break
+    of ?vgCancel
+      break
+    end
+  end
+  ! the row picked, as the line it goes to - read before the window is closed
+  if pick
+    get(VgQ, pick)
+    if errorcode() then pick = 0 else pick = vgq:ln.
+  end
+  close(GoW)
+  if pick then VgJump(pick).
+  return
+
+! the count under the list, the list itself, and the row r selected in it
+Shown routine
+  ?vgCnt{PROP:Text} = records(VgQ) & ' of ' & records(VgAllQ)
+  display(?vgList)
+  if r > 0 then ?vgList{PROP:Selected} = r.
+
+! row r of the list selected, kept within the list; the keyboard stays in the box
+Move routine
+  if r > records(VgQ) then r = records(VgQ).
+  if r < 1 and records(VgQ) then r = 1.
+  if r > 0 then ?vgList{PROP:Selected} = r.
+
+! ------------------------------------------------------------------------------------
+! the procedures, methods and routines of pSrc into VgAllQ, in the order of the text. A line starts one when it has
+! a label in column 1 followed by PROCEDURE, FUNCTION or ROUTINE, and stands outside every structure: the PROCEDURE
+! lines of a MAP, a CLASS or an INTERFACE only declare one, and are not taken. Structures are counted in the data
+! only - from a header or a DATA line to the CODE after it - by the first word of each line (VG:Open1, VG:Open2),
+! by END, and by a period that ends one; code holds none that is counted. A line that goes on from the line
+! before it, after a |, is not read for either. Two COMPILE or OMIT blocks one right after the other in the data
+! are the two ways one build may go: a pair that opens one structure twice opens it once. A PROCEDURE or FUNCTION
+! line that no CODE line follows before the next header, or the end of the text, is a prototype - a file of them
+! is INCLUDEd in a MAP - and is not taken.
+VgScan PROCEDURE(StringTheory pSrc)
+s       StringTheory
+! #Removed as not used: t     StringTheory
+nm      StringTheory
+prc     STRING(100)
+vgw     STRING(20),AUTO
+i       LONG,AUTO
+k       LONG,AUTO
+n       LONG,AUTO
+p       LONG,AUTO
+q       LONG,AUTO
+lb      LONG,AUTO
+cut     LONG,AUTO
+dep     LONG
+inCd    BYTE
+cont    BYTE
+inQ     BYTE,AUTO
+pend    LONG       ! the row of VgAllQ of a PROCEDURE line no CODE has followed yet
+blkEnd  STRING(40) ! the terminator of the COMPILE or OMIT block the data is in; blank = none
+blkBase LONG       ! dep where that block began
+blkD0   LONG       ! dep where the first of the blocks one after the other began
+blkNet  LONG       ! the most any of them has moved dep
+blkNow  LONG       ! how far the block that ends moved it
+blkAlt  BYTE       ! 1 = a block has just ended, and nothing counted has come since
+  code
+  free(VgAllQ)
+  s.setValue(pSrc)
+  s.LineEndings(st:unix)
+  s.split('<10>')
+  loop i = 1 to s.records()
+    s.setValueFromLine(i)
+    n = s._DataEnd
+    if ~n then cycle.
+    ! the label: a letter or _ in column 1, then letters, digits, _ : and .
+    lb = 0
+    case val(s.valuePtr[1])
+    of 65 to 90 orof 97 to 122 orof 95
+      lb = 1
+      loop while lb < n and VgCh(s.valuePtr[lb + 1], 1)
+        lb += 1
+      end
+    end
+    ! the word after it; on a line with no label, its first word
+    p = lb + 1
+    loop while p <= n and (s.valuePtr[p] = ' ' or s.valuePtr[p] = '<9>')
+      p += 1
+    end
+    q = p
+    loop while q <= n and VgCh(s.valuePtr[q], 0)
+      q += 1
+    end
+    vgw = ''
+    if q > p and q - p <= size(vgw) then vgw = upper(s.sub(p, q - p)).
+    ! a header
+    if lb and ~dep and ~cont and (vgw = 'PROCEDURE' or vgw = 'FUNCTION' or vgw = 'ROUTINE')
+      if pend
+        get(VgAllQ, pend)
+        if ~errorcode() then delete(VgAllQ).
+        pend = 0
+      end
+      nm.setValue(s.sub(1, lb))
+      blkEnd = ''
+      blkAlt = 0
+      clear(VgAllQ)
+      vga:ln = i
+      if vgw = 'ROUTINE'
+        vga:kind = 'Routine'
+        if prc then nm.append('   in ' & clip(prc)).
+        inCd = 1
+      else
+        vga:kind = choose(nm.containsByte(46), 'Method', 'Procedure') ! <dot>
+        prc = nm.getValue()
+        inCd = 0
+      end
+      vga:nm = nm.getValue()
+      vga:nmU = upper(vga:nm)
+      add(VgAllQ)
+      if vgw <> 'ROUTINE' then pend = records(VgAllQ).
+      cycle
+    end
+    ! in code: only the DATA of a ROUTINE starts data again
+    if inCd
+      if ~lb and vgw = 'DATA' then inCd = 0 ; dep = 0 ; cont = 0.
+      cycle
+    end
+    if ~lb and vgw = 'CODE'
+      inCd = 1
+      dep = 0
+      cont = 0
+      pend = 0
+      blkEnd = ''
+      blkAlt = 0
+      cycle
+    end
+    ! the line without its comment - a ! that is not inside quotes - and the blanks before that
+    cut = n
+    inQ = 0
+    loop k = 1 to n
+      if s.valuePtr[k] = '''' then inQ = 1 - inQ.
+      if s.valuePtr[k] = '!' and ~inQ then cut = k - 1 ; break.
+    end
+    loop while cut > 0 and (s.valuePtr[cut] = ' ' or s.valuePtr[cut] = '<9>')
+      cut -= 1
+    end
+    if ~cont
+      if vgw and (instring(' ' & clip(vgw) & ' ', VG:Open1, 1, 1) or instring(' ' & clip(vgw) & ' ', VG:Open2, 1, 1)) then dep += 1.
+      if dep and (vgw = 'END' or (lb = 3 and ~vgw and upper(s.sub(1, 3)) = 'END')) then dep -= 1.
+      ! or an END that is the last word of a line with more on it
+      if dep and cut > 3 and q <= cut and ~inQ and upper(s.sub(cut - 2, 3)) = 'END' and ~VgCh(s.valuePtr[cut - 3], 1) then dep -= 1.
+    end
+    ! a structure ended by a period: a line of periods, or periods at the end of a line
+    k = cut
+    loop while k > 0 and s.valuePtr[k] = '.'
+      if dep then dep -= 1.
+      k -= 1
+    end
+    ! a COMPILE or OMIT block: it ends at the line that holds its terminator, or at once when the directive line's
+    ! own comment holds it. A line counted between two blocks parts them
+    if blkEnd
+      if instring(upper(clip(blkEnd)), upper(s.getValue()), 1, 1)
+        blkEnd = ''
+        do BlkDone
+      end
+    elsif ~lb and ~cont and (vgw = 'COMPILE' or vgw = 'OMIT')
+      k = q
+      loop while k <= n and (s.valuePtr[k] = ' ' or s.valuePtr[k] = '<9>')
+        k += 1
+      end
+      if k < n and s.valuePtr[k] = '('
+        if s.valuePtr[k + 1] = ''''
+          p = k + 2
+          k = p
+          loop while k <= n and s.valuePtr[k] <> ''''
+            k += 1
+          end
+          if k <= n and k > p and k - p <= size(blkEnd)
+            blkEnd = s.sub(p, k - p)
+            blkBase = dep
+            if k < n
+              if instring(upper(clip(blkEnd)), upper(s.sub(k + 1, n - k)), 1, 1)
+                blkEnd = ''
+                do BlkDone
+              end
+            end
+          end
+        end
+      end
+    elsif lb or vgw
+      blkAlt = 0
+    end
+    cont = choose(cut > 0 and s.valuePtr[cut] = '|')
+  end
+  if pend
+    get(VgAllQ, pend)
+    if ~errorcode() then delete(VgAllQ).
+  end
+
+! a COMPILE or OMIT block has ended. Right after another, it is the other way the build may go: dep is what the
+! larger of them left, from where the first began
+BlkDone routine
+  blkNow = dep - blkBase
+  if blkAlt
+    if blkNow < blkNet then blkNow = blkNet.
+    dep = blkD0 + blkNow
+    if dep < 0 then dep = 0.
+  else
+    blkD0 = blkBase
+  end
+  blkNet = blkNow
+  blkAlt = 1
+
+! ------------------------------------------------------------------------------------
+! VgQ filled from VgAllQ: every row when pFind is blank, else the rows whose name holds it, in any case. Returns
+! the row to select: the last header at or before line pCur, else the first row; 0 = the list is empty.
+VgNarrow PROCEDURE(STRING pFind, LONG pCur)
+f     STRING(60),AUTO
+i     LONG,AUTO
+r     LONG
+  code
+  free(VgQ)
+  f = upper(left(pFind))
+  loop i = 1 to records(VgAllQ)
+    get(VgAllQ, i)
+    if errorcode() then break.
+    if f and ~instring(clip(f), vga:nmU, 1, 1) then cycle.
+    clear(VgQ)
+    vgq:ln = vga:ln
+    vgq:kind = vga:kind
+    vgq:nm = vga:nm
+    vgq:nmU = vga:nmU
+    add(VgQ)
+    if pCur and vga:ln <= pCur then r = records(VgQ).
+  end
+  if ~r and records(VgQ) then r = 1.
+  return r
+
+! ------------------------------------------------------------------------------------
+! both panes to source line pLn, as a Ctrl+click goes: with the editor up, where the caret was is kept first, so
+! Alt+Left comes back to it and Alt+Right goes on again; with it off, the Before list goes to the line.
+VgJump PROCEDURE(LONG pLn)
+  code
+  if pLn < 1 then return.
+  if ~sciOn or ~Sci.GetWindowHandle()
+    JumpToLine(pLn)
+    select(?BeforeList)
+    return
+  end
+  SciStep(pLn)
+  JumpToLine(pLn)
+  select(?BeforeSci)
+
+! ------------------------------------------------------------------------------------
+! 1 = pC is a character of a name: a letter, a digit or the underline - and with pDots, the colon of a prefix and
+! the dot of a method's label as well
+VgCh PROCEDURE(STRING pC, BYTE pDots)
+  code
+  case val(pC)
+  of 48 to 57 orof 65 to 90 orof 97 to 122 orof 95
+    return 1
+  of 58 orof 46
+    return pDots
+  end
+  return 0
+
+! ====================================================================================
+! The checks' comments as marks in the editor's margin. After a preview run, each line the run writes a comment
+! about a possible bug above has a red circle in the margin between the line numbers and the code; a line it writes
+! only a note or a hint above has a blue square. The mouse resting on a mark, or a click on it, shows the comments'
+! text under the line. Only the comments the run adds are marked: one the source has already is there to be read.
+! The marks are markers of the control - the text does not change - and they are made again at every run.
+! ------------------------------------------------------------------------------------
+BmMarks PROCEDURE()
+o     StringTheory
+b     StringTheory                                                                     ! the Before text, by lines
+bmW   StringTheory                                                                     ! BmKind's scratch
+t     StringTheory
+tp    StringTheory
+i     LONG,AUTO
+j     LONG,AUTO
+k     LONG,AUTO
+c     BYTE,AUTO
+bug   BYTE,AUTO
+tl    LONG,AUTO
+mh    LONG,AUTO
+  code
+  free(BmQ)
+  if ~sciOn or ~Sci.GetWindowHandle() then return.
+  if bmTip then Sci.CallTipCancel() ; bmTip = 0.
+  Sci.MarkerDeleteAll(BM:Bug)
+  Sci.MarkerDeleteAll(BM:Note)
+  Sci.MarkerDefine(BM:Bug, SC_MARK_CIRCLE)
+  Sci.MarkerSetFore(BM:Bug, 0000080h)
+  Sci.MarkerSetBack(BM:Bug, 02020E0h)
+  Sci.MarkerDefine(BM:Note, SC_MARK_SMALLRECT)
+  Sci.MarkerSetFore(BM:Note, 0804000h)
+  Sci.MarkerSetBack(BM:Note, 0E0A040h)
+  ! margin 1, beside the line numbers, holds these two marks and takes clicks - BmClick selects the line, as Scintilla
+  ! would; the mouse resting is told after half a second
+  Sci.SetMarginTypeN(1, SC_MARGIN_SYMBOL)
+  Sci.SetMarginWidthN(1, 16)
+  Sci.SetMarginMaskN(1, BM:Mask)
+  Sci.SetMarginSensitiveN(1, true)
+  Sci.SetMouseDwellTime(500)
+  ! the same marks in the After view, on the comment lines themselves: their text is there to read, so no tip
+  if aftOn and Aft.GetWindowHandle()
+    Aft.MarkerDeleteAll(BM:Bug)
+    Aft.MarkerDeleteAll(BM:Note)
+    Aft.MarkerDefine(BM:Bug, SC_MARK_CIRCLE)
+    Aft.MarkerSetFore(BM:Bug, 0000080h)
+    Aft.MarkerSetBack(BM:Bug, 02020E0h)
+    Aft.MarkerDefine(BM:Note, SC_MARK_SMALLRECT)
+    Aft.MarkerSetFore(BM:Note, 0804000h)
+    Aft.MarkerSetBack(BM:Note, 0E0A040h)
+  end
+  if ~records(PvAftQ) then return.
+  ! the After pane's lines, cut as BuildPreviewLists cuts them: line i is row i of PvAftQ
+  o.setValue(outBuf)
+  o.LineEndings(st:unix)
+  o.split('<10>')
+  b.setValue(srcBuf)
+  b.LineEndings(st:unix)
+  b.split('<10>')
+  i = 1
+  loop while i <= records(PvAftQ)
+    if ~BmKind(o, b, i, t, bmW) then i += 1 ; cycle.
+    ! the comments that stand together, one above the other, go on one mark
+    tp.free()
+    bug = 0
+    j = i
+    loop while j <= records(PvAftQ)
+      c = BmKind(o, b, j, t, bmW)
+      if ~c then break.
+      if c = 1 then bug = 1.
+      if aftOn and ~aftBad and Aft.GetWindowHandle() then mh = Aft.MarkerAdd(j - 1, choose(c = 1, BM:Bug, BM:Note)).
+      do Wrap
+      j += 1
+    end
+    i = j
+    ! the line marked: the source line of the row they stand above - of the last of them, at the end of the text
+    tl = 0
+    get(PvAftQ, choose(j <= records(PvAftQ), j, j - 1))
+    if ~errorcode() then tl = aq:bln.
+    if tl < 1 then cycle.
+    if tp._DataEnd > size(bmq:tip) - 4 then tp.setLength(size(bmq:tip) - 4) ; tp.append(' ...').
+    ! one row a line: comments for the same line from two places go together
+    bmq:ln = tl
+    get(BmQ, bmq:ln)
+    if errorcode()
+      clear(BmQ)
+      bmq:ln = tl
+      bmq:bug = bug
+      bmq:tip = tp.getValue()
+      add(BmQ)
+    else
+      if bug then bmq:bug = 1.
+      tp.prepend(clip(bmq:tip) & '<10>')
+      if tp._DataEnd > size(bmq:tip) then tp.setLength(size(bmq:tip) - 4) ; tp.append(' ...').
+      bmq:tip = tp.getValue()
+      put(BmQ)
+    end
+  end
+  loop k = 1 to records(BmQ)
+    get(BmQ, k)
+    if errorcode() then break.
+    mh = Sci.MarkerAdd(bmq:ln - 1, choose(bmq:bug = 1, BM:Bug, BM:Note))
+  end
+
+! the comment in t onto the end of tp, as lines of at most 100 characters, broken at a space where there is one
+Wrap routine
+  if tp._DataEnd then tp.append('<10>').
+  loop while t._DataEnd > 100
+    k = 100
+    loop while k > 40 and t.valuePtr[k] <> ' '
+      k -= 1
+    end
+    if t.valuePtr[k] <> ' ' then k = 100.
+    tp.append(t.sub(1, k))
+    tp.append('<10>')
+    t.setValue(t.slice(k + 1))
+  end
+  tp.append(t)
+
+! ------------------------------------------------------------------------------------
+! row pI of the After pane: 1 = a comment about a possible bug that the run adds - its line is changed, and reads
+! ! #Possible bug or ! #Possible leak after its indent - 2 = a note or a hint it adds, ! #Note: or ! #Hint:, and
+! 0 = anything else. pT is the comment without its indent and its !. A row whose Before line (pB, the source by lines)
+! is the same comment, but for blanks at either end, is one the source holds already, only tidied: 0. pW is scratch.
+BmKind PROCEDURE(StringTheory pO, StringTheory pB, LONG pI, StringTheory pT, StringTheory pW)
+k     LONG,AUTO
+c     BYTE,AUTO
+u     STRING(16),AUTO
+  code
+  pT.free()
+  get(PvAftQ, pI)
+  if errorcode() or aq:txt[1] <> '>' then return 0.
+  pT.setValue(pO.getLine(pI))
+  k = 1
+  loop while k <= pT._DataEnd and (pT.valuePtr[k] = ' ' or pT.valuePtr[k] = '<9>')
+    k += 1
+  end
+  if k + 7 > pT._DataEnd
+    pT.free()
+    return 0
+  end
+  u = upper(pT.sub(k, 16))
+  if u[1 : 15] = '! #POSSIBLE BUG' or u = '! #POSSIBLE LEAK'
+    c = 1
+  elsif u[1 : 8] = '! #NOTE:' or u[1 : 8] = '! #HINT:'
+    c = 2
+  else
+    pT.free()
+    return 0
+  end
+  if aq:bln >= 1 and aq:bln <= pB.records()
+    pW.setValue(pB.getLine(aq:bln))
+    pW.Trim(' <9>')
+    if pW._DataEnd and pW.getValue() = pT.slice(k)
+      pT.free()
+      return 0
+    end
+  end
+  pT.setValue(pT.slice(k + 2))
+  pT.clip()
+  return c
+
+! ------------------------------------------------------------------------------------
+! the mouse rests in the editor (pOn 1): over a mark, the text of that mark is shown. It moves on (0): the text
+! goes. Where it rests is in the control's own pixels, the margins first from the left.
+BmDwell PROCEDURE(BYTE pOn)
+dx    LONG
+dy    LONG
+m0    LONG,AUTO
+m1    LONG,AUTO
+  code
+  if ~sciOn or ~Sci.GetWindowHandle() then return.
+  if ~pOn
+    if bmTip then Sci.CallTipCancel() ; bmTip = 0.
+    return
+  end
+  if ~records(BmQ) then return.
+  Sci.GetDwell(dx, dy)
+  m0 = Sci.GetMarginWidthN(0)
+  m1 = Sci.GetMarginWidthN(1)
+  if dx < m0 or dx >= m0 + m1 then return.
+  BmShow(Sci.LineFromPosition(Sci.PositionFromPoint(m0 + m1, dy)) + 1)
+
+! ------------------------------------------------------------------------------------
+! a click in the margin of the marks: the line is selected, as a click beside the line numbers selects it - with Shift
+! held, from where the selection starts to that line - and the text of the mark on that line is shown
+BmClick PROCEDURE()
+ln    LONG,AUTO
+an    LONG,AUTO
+  code
+  if ~sciOn or ~Sci.GetWindowHandle() then return.
+  ln = Sci.LineFromPosition(Sci.GetMarginClick())
+  if band(Sci.GetMarginKeys(), SCMOD_SHIFT)
+    an = Sci.GetAnchor()
+    if Sci.PositionFromLine(ln) >= an
+      Sci.SetSel(an, Sci.PositionFromLine(ln + 1))
+    else
+      Sci.SetSel(an, Sci.PositionFromLine(ln))
+    end
+  else
+    Sci.SetSel(Sci.PositionFromLine(ln), Sci.PositionFromLine(ln + 1))
+  end
+  BmShow(ln + 1)
+
+! ------------------------------------------------------------------------------------
+! the text of the mark on source line pLn, shown under the line; a line with no mark shows nothing
+BmShow PROCEDURE(LONG pLn)
+z     CSTRING(1001),AUTO
+  code
+  if pLn < 1 or ~band(Sci.MarkerGet(pLn - 1), BM:Mask) then return.
+  bmq:ln = pLn
+  get(BmQ, bmq:ln)
+  if errorcode() then return.
+  z = clip(bmq:tip)
+  Sci.CallTipShow(Sci.PositionFromLine(pLn - 1), z)
+  bmTip = 1
+
+! ====================================================================================
+! Find in all files (Ctrl+Shift+F, in the editor or its find row). The find row's text - plain, or as Match case,
+! Whole word and Regex have it - is looked for in the file in the editor, as it stands, unsaved typing too; in the
+! files it INCLUDEs, and the files those INCLUDE, read from disk as they are saved; and, for a MEMBER module whose
+! program module the preview has read, in that program module and the files it INCLUDEs. The INCLUDEs are found as
+! the cross-reference finds them: beside the file, or beside the file that INCLUDEs them - so Clarion's own library
+! files, which a redirection file finds, are not searched; how many were not found is said. Each line that holds a
+! match is a row of the list put in the Changes list's place: the file, the line, its text. Nothing is replaced.
+! With the find row away it is shown first, with the selection or the word at the caret in it.
+! ------------------------------------------------------------------------------------
+FiaRun PROCEDURE()
+pp     Preprocessor
+mp     QUEUE(LineMapQueue)
+       END
+rx     vitRegex
+src    StringTheory
+ex     StringTheory
+f      StringTheory
+fl     StringTheory
+one    StringTheory
+pth    StringTheory
+lbl    StringTheory
+done   StringTheory
+nms    StringTheory
+miss   StringTheory ! the INCLUDEs not found, upper case, each between bars
+nmL    STRING(256)
+leaf   STRING(260)
+nFiles LONG
+nf     LONG
+cut    BYTE,AUTO    ! the editor's text holds a NUL byte: it was read only up to it
+k      LONG,AUTO
+j      LONG,AUTO
+n      LONG,AUTO
+lnEnd  LONG,AUTO    ! Seen: the end of the line being read
+bk     LONG,AUTO    ! Seen: a bracket on it
+  code
+  if ~sciHas then return.
+  if ~sciOn or ~Sci.GetWindowHandle()
+    0{PROP:Text} = clip(sciTitle) & ' - Find in all files is a key of the editor: press Edit source, then Ctrl+Shift+F'
+    return
+  end
+  ! typing not yet taken by the preview is taken first, so that the lines found are the lines both panes have
+  SciTyped()
+  if ~fndUp then SciFindShow(1).
+  if ~len(fndZ)
+    fndMsg = 'Type the text, then Ctrl+Shift+F again'
+    display(?fndMsg)
+    return
+  end
+  fndMsg = ''
+  if fndRx and ~RxCompile(rx, fndZ, fndCase, fndWord, fndMsg)
+    display(?fndMsg)
+    return
+  end
+  free(FiaQ)
+  fiaSrc = sciFile
+  fiaNone = 0
+  SciTextOf(Sci, src)
+  cut = choose(src._DataEnd <> Sci.GetLength())
+  nFiles = 1
+  nms.setValue(choose(~sciFile, 'the text in the editor', fl.FileNameOnly(sciFile, true)))
+  FiaFile(src, '', choose(~sciFile, '(this text)', fl.FileNameOnly(sciFile, true)), rx)
+  ! text with no file has no folder to find an INCLUDE in
+  if sciFile
+    done.setValue('|' & upper(sciFile) & '|')
+    pp.Init(sciFile, '', '', 'Release')
+    pp.Process(src, ex, mp)
+    do Seen
+    if eng.progAsked and eng.progOk and eng.progShown and ~done.findChars('|' & upper(clip(eng.progShown)) & '|')
+      pth.setValue(eng.progShown,st:clip)
+      done.append('|' & upper(pth.getValue()) & '|')
+      if f.LoadFile(pth.getValue())
+        nFiles += 1
+        nms.append(', ' & fl.FileNameOnly(pth.getValue(), true))
+        FiaFile(f, pth.getValue(), fl.FileNameOnly(pth.getValue(), true), rx)
+        pp.Init(pth.getValue(), '', '', 'Release')
+        pp.Process(f, ex, mp)
+        do Seen
+      else
+        nf += 1
+      end
+    end
+  end
+  ex.free()
+  free(mp)
+  n = records(FiaQ)
+  if n
+    fndMsg = n & choose(n = 1, ' line', ' lines') & ' in ' & nFiles & choose(nFiles = 1, ' file', ' files')
+  else
+    fndMsg = 'Not found in ' & nFiles & choose(nFiles = 1, ' file', ' files')
+  end
+  if cut then fndMsg = clip(fndMsg) & '; searched only up to a NUL byte in the editor'.
+  if nf then fndMsg = clip(fndMsg) & '; ' & nf & ' INCLUDE ' & choose(nf = 1, 'file', 'files') & ' not found, not searched'.
+  if fiaNone then fndMsg = clip(fndMsg) & '; given up in ' & fiaNone & choose(fiaNone = 1, ' file', ' files') & ': the pattern matches no characters too often'.
+  if n >= FIA:Max then fndMsg = clip(fndMsg) & '; the first ' & FIA:Max & ' are listed'.
+  display(?fndMsg)
+  if ~n
+    FiaHide()
+    return
+  end
+  ?FiaHdr{PROP:Text} = 'Found: ' & clip(fndMsg) & ' - double-click a line to go to it, Esc closes this list'
+  ?FiaHdr{PROP:Tip} = 'Searched: ' & nms.getValue()
+  FiaShow()
+
+! the files the last Process read, each searched once, with its name as the INCLUDE wrote it (the line map has it);
+! and the INCLUDEs it did not find, counted - each file once, however many INCLUDEs name it
+Seen routine
+  k = 0
+  loop
+    k = pp.ErrText.findChars('INCLUDE not found: ', k + 1)
+    if ~k then break.
+    ! the name runs from after the colon and its blank to the blank before the LAST bracket on its line - the one
+    !   that says where it is named; a name can hold a bracket of its own, as C:\Program Files (x86)\ does
+    lnEnd = pp.ErrText.findChars('<13,10>', k + 19)
+    if ~lnEnd then lnEnd = pp.ErrText._DataEnd + 1.
+    j = 0
+    bk = pp.ErrText.findChars(' (', k + 19)
+    loop while bk and bk < lnEnd
+      j = bk
+      bk = pp.ErrText.findChars(' (', bk + 1)
+    end
+    if ~j then j = lnEnd.
+    if j > k + 19
+      if miss.findChars('|' & upper(pp.ErrText.sub(k + 19, j - k - 19)) & '|') then cycle.
+      miss.append('|' & upper(pp.ErrText.sub(k + 19, j - k - 19)) & '|')
+    end
+    nf += 1
+  end
+  lbl.setValue('|')
+  nmL = ''
+  loop k = 1 to records(mp)
+    get(mp, k)
+    if errorcode() then break.
+    if mp.FileName = nmL then cycle.
+    nmL = mp.FileName
+    if ~instring('|' & upper(clip(nmL)) & '|', upper(lbl.getValue()), 1, 1) then lbl.append(clip(nmL) & '|').
+  end
+  one.setValue(pp.Seen)
+  one.split('|')
+  loop k = 1 to one.records()
+    one.setValueFromLine(k)
+    if ~one._DataEnd then cycle.
+    if done.findChars('|' & upper(one.getValue()) & '|') then cycle.
+    done.append('|' & upper(one.getValue()) & '|')
+    if ~f.LoadFile(one.getValue())
+      nf += 1
+      cycle
+    end
+    leaf = fl.FileNameOnly(one.getValue(), true)
+    j = instring('|' & upper(clip(leaf)) & '|', upper(lbl.getValue()), 1, 1)
+    if j then leaf = lbl.sub(j + 1, len(clip(leaf))).
+    nFiles += 1
+    nms.append(', ' & clip(leaf))
+    FiaFile(f, one.getValue(), leaf, rx)
+  end
+
+! ------------------------------------------------------------------------------------
+! the lines of pT that hold a match of the find row's text, into FiaQ, one row a line: pShown names the file in the
+! list, pPath is the file read - blank for the text in the editor. Plain text: Match case off compares both in
+! upper case; Whole word wants no character of a name just before or just after (FiaWord). Regex: pRx, the
+! pattern as FiaRun compiled it once for all the files (RxCompile), walked as F3 walks it: the first match on a
+! line taken, then on from the next line; a match of no characters stepped over, and after 2,000 of them the
+! rest of the file is given up and counted in fiaNone. The text is put in lower case once for the whole walk.
+FiaFile PROCEDURE(StringTheory pT, STRING pPath, STRING pShown, vitRegex pRx)
+u     StringTheory
+z     CSTRING(201),AUTO
+n     LONG,AUTO
+p     LONG,AUTO
+e     LONG ! no AUTO: handed to the class by address before it is set
+le    LONG,AUTO
+k     LONG,AUTO
+q     LONG,AUTO
+s     LONG,AUTO
+ln    LONG
+ls    LONG
+scan  LONG
+nxt   LONG
+none  LONG
+txt   &STRING
+  code
+  if ~pT._DataEnd or records(FiaQ) >= FIA:Max then return.
+  ln = 1
+  ls = 1
+  scan = 1
+  nxt = 1
+  if fndRx
+    txt &= pT.getValuePtr()
+    s = 1
+    loop while s <= pT._DataEnd and none < 2000                       ! a pattern that keeps matching no characters is given up
+      if len(pRx.matchPositions(txt, s, e)) = 0 and ~s then break.    ! s and e come back as the match's first and last character; s 0 = none
+      if e >= s
+        p = s
+        n = e - s + 1
+        do Row
+        if records(FiaQ) >= FIA:Max then break.
+        s = nxt                                                       ! on from the next line: one row a line
+        if e >= s then s = e + 1.                                     ! or from after a match that runs on past it
+      else
+        none += 1
+        if ~pRx.kAnchorPos or pRx.matchAttemptStart >= s then s += 1. ! a match of no characters: on from the next one, as matchAll
+      end
+    end
+    if none >= 2000 then fiaNone += 1.
+    return
+  end
+  n = len(fndZ)
+  z = fndZ
+  u.setValue(pT)
+  if ~fndCase
+    u.upper()
+    z = upper(fndZ)
+  end
+  p = 1
+  loop
+    p = u.findChars(z, p)
+    if ~p then break.
+    if fndWord and (FiaWord(u, p - 1) or FiaWord(u, p + n))
+      p += 1
+      cycle
+    end
+    do Row
+    if records(FiaQ) >= FIA:Max or nxt > u._DataEnd then break.
+    p = nxt
+  end
+
+! the line position p is on - counted on from the last one - listed with its first match; nxt = the start of
+! the next line, where the search goes on
+Row routine
+  loop k = scan to p - 1
+    if pT.valuePtr[k] = '<10>' then ln += 1 ; ls = k + 1.
+  end
+  scan = p
+  le = pT.findByte(10, p) ! <line feed>
+  if ~le then le = pT._DataEnd + 1.
+  q = le - 1
+  if q >= ls and pT.valuePtr[q] = '<13>' then q -= 1.
+  clear(FiaQ)
+  fia:shown = pShown
+  fia:ln = ln
+  fia:path = pPath
+  fia:col = p - ls + 1
+  fia:mlen = n
+  if q >= ls then fia:txt = pT.sub(ls, q - ls + 1).
+  add(FiaQ)
+  nxt = le + 1
+
+! ------------------------------------------------------------------------------------
+! 1 = character pK of pS is one of a name - a letter, a digit, _ or : as the editor's own Whole word reads them
+! (sciWords); 0 = it is not, or there is no character there
+FiaWord PROCEDURE(StringTheory pS, LONG pK)
+  code
+  if pK < 1 or pK > pS._DataEnd then return 0.
+  return choose(instring(pS.valuePtr[pK], sciWords, 1, 1) > 0)
+
+! ------------------------------------------------------------------------------------
+! the lines found in the Changes list's place - the Changes list, the Names list, the Copies list and their row of
+! buttons out of sight - the first row selected
+FiaShow PROCEDURE()
+fiw     LONG,AUTO
+  code
+  fiaOn = 1
+  copiesOn = 0
+  hide(?ChangeList) ; hide(?NamesList) ; hide(?nmFind) ; hide(?CopiesList) ; hide(?cpHdr)
+  ?NamesBtn{PROP:Text} = choose(namesOn = 1, choose(shortCap = 1, 'C&hg', 'C&hanges'), choose(shortCap = 1, 'N&m', 'Na&mes'))
+  hide(?ChgColorBtn) ; hide(?SortBtn) ; hide(?PrevChg) ; hide(?NextChg) ; hide(?ChangesHdr)
+  ChgApplyShow()
+  FiaPlace()
+  fiw = ?FiaList{PROP:Width}
+  if fiw > 200 then ?FiaList{PROPLIST:Width, 3} = fiw - 132.
+  unhide(?FiaHdr) ; unhide(?FiaList)
+  display(?FiaList)
+  if records(FiaQ) then ?FiaList{PROP:Selected} = 1.
+
+! ------------------------------------------------------------------------------------
+! the lines found away, and the Changes list or the Names list - whichever the Names button last chose - back
+FiaHide PROCEDURE()
+  code
+  if ~fiaOn then return.
+  fiaOn = 0
+  hide(?FiaList) ; hide(?FiaHdr)
+  NamesMode()
+  ChgApplyShow()
+
+! ------------------------------------------------------------------------------------
+! the lines found where the Changes list is, its heading where the Changes list's heading is, up to the Names
+! button: ResizeControls places the Changes list, and this follows it. A property is set only when it differs.
+FiaPlace PROCEDURE()
+lx  LONG,AUTO
+fpw LONG,AUTO
+  code
+  if ~fiaOn then return.
+  lx = ?ChangeList{PROP:Xpos}
+  if ?FiaList{PROP:Xpos} <> lx then ?FiaList{PROP:Xpos} = lx.
+  if ?FiaList{PROP:Ypos} <> ?ChangeList{PROP:Ypos} then ?FiaList{PROP:Ypos} = ?ChangeList{PROP:Ypos}.
+  if ?FiaList{PROP:Height} <> ?ChangeList{PROP:Height} then ?FiaList{PROP:Height} = ?ChangeList{PROP:Height}.
+  fpw = ?ChangeList{PROP:Width}
+  if ?FiaList{PROP:Width} <> fpw
+    ?FiaList{PROP:Width} = fpw
+    if fpw > 200 then ?FiaList{PROPLIST:Width, 3} = fpw - 132.
+  end
+  if ?FiaHdr{PROP:Xpos} <> lx then ?FiaHdr{PROP:Xpos} = lx.
+  if ?FiaHdr{PROP:Ypos} <> ?ChangesHdr{PROP:Ypos} then ?FiaHdr{PROP:Ypos} = ?ChangesHdr{PROP:Ypos}.
+  fpw = ?NamesBtn{PROP:Xpos} - lx - 4
+  if fpw < 40 then fpw = 40.
+  if ?FiaHdr{PROP:Width} <> fpw then ?FiaHdr{PROP:Width} = fpw.
+
+! ------------------------------------------------------------------------------------
+! Enter or a double-click on a line found. In another file: that file in the viewer, at the line. In the text in
+! the editor: the caret to the line, as Go to a procedure goes - Alt+Left comes back - with the match selected
+! while the line still has room for it.
+FiaGo PROCEDURE()
+r     LONG,AUTO
+a     LONG,AUTO
+  code
+  r = choice(?FiaList)
+  if ~r then return.
+  get(FiaQ, r)
+  if errorcode() then return.
+  if fia:path
+    SciPlain()
+    ViewerGo(fia:path, fia:ln, '', -1)
+    return
+  end
+  VgJump(fia:ln)
+  if ~sciOn or ~Sci.GetWindowHandle() then return.
+  a = Sci.PositionFromLine(fia:ln - 1) + fia:col - 1
+  if a + fia:mlen <= Sci.GetLineEndPosition(fia:ln - 1) then Sci.SetSel(a, a + fia:mlen).
+
+! ------------------------------------------------------------------------------------
+! 1 when pFn is there and holds 0 bytes. StringTheory's LoadFile answers false with no Windows error for such a
+! file - and in the same way for a file that is not there, and for one too big to load - so a caller tells the
+! empty file, which opens empty, from the other two, which must not, by asking the folder.
+FileNoBytes PROCEDURE(STRING pFn)
+fq   QUEUE(File:queue),PRE(fnq)
+     END
+  code
+  directory(fq, clip(pFn), ff_:NORMAL + ff_:READONLY + ff_:HIDDEN + ff_:SYSTEM)
+  if records(fq) <> 1 then return 0.
+  get(fq, 1)
+  return choose(fnq:size = 0)
+
+! A WRITE THAT FAILS PART-WAY MUST NOT EMPTY THE FILE. SaveFile empties the file it opens and then writes, so a
+! full disk or a share that goes away in between leaves the rules or the profiles cut short, with no copy kept.
+! The new text goes to name.tmp beside the file first, and takes the file's place only once it is all written:
+! a write that fails loses only the .tmp. MoveFileEx replaces the file in one step (MOVEFILE_REPLACE_EXISTING,
+! 1) and has it on the disk before it returns (MOVEFILE_WRITE_THROUGH, 8). 0 = not saved, pSt.LastError says why.
+SaveReplacing PROCEDURE(StringTheory pSt, STRING pFn)
+tmpC  CSTRING(st:MAX_PATH + 5),AUTO
+fnC   CSTRING(st:MAX_PATH + 1),AUTO
+  code
+  fnC  = clip(pFn)
+  tmpC = fnC & '.tmp'
+  if ~pSt.SaveFile(tmpC)
+    remove(tmpC)
+    return 0
+  end
+  if ~VsMoveFileEx(tmpC, fnC, 1 + 8)
+    ! another program may have the file open in a way that lets it be written but not replaced. All of the new text is
+    ! in the .tmp by now, so writing the file itself can lose nothing
+    if pSt.SaveFile(fnC)
+      remove(tmpC)
+      return 1
+    end
+    pSt.ErrorTrap('SaveReplacing', 'The new text is in ' & tmpC & ', which could not take the place of the file.')
+    return 0
+  end
+  return 1

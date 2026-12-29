@@ -68,6 +68,12 @@ reservedWords STRING(' ACCEPT AND APPLICATION ASSERT BEGIN BREAK BY CASE CHOOSE 
                      ' FILE FOOTER FORM FUNCTION GOTO GROUP HEADER IF INCLUDE INTERFACE ITEMIZE JOIN LOOP MAP MEMBER MENU MENUBAR MODULE NEW NOT NULL OF'  & |
                      ' OLE OMIT OPTION OR OROF PRAGMA PROCEDURE PROGRAM QUEUE RECORD REPORT RETURN ROUTINE SECTION SHEET TAB THEN TIMES TO TOOLBAR UNTIL'  & |
                      ' VIEW WHILE WINDOW XOR ')
+! THE STRUCTURE WORDS THAT ARE NAMES AS WELL. The LRM lets each of these label a variable, a
+! parameter, a FILE or a REPORT - `Header`, `Tab`, `Window`. ParseText's level walk types one
+! that stands in a CODE body without opening a structure as a name (vt:label), and the member
+! merge joins `Header.Fld` as it joins any other name.
+strucNames STRING(' APPLICATION CLASS DETAIL FILE FOOTER FORM GROUP HEADER INTERFACE ITEMIZE JOIN MENU' & |
+                  ' MENUBAR MODULE OLE OPTION QUEUE RECORD REPORT SHEET TAB TOOLBAR VIEW WINDOW ')
 ! A word has to be in reservedWords above before TokenType will recognise it as a reserved word, so a new keyword goes in BOTH
 ! places: here, and the level CASE in TokenType. dataTypes is a separate list with its own lookup and is not affected.
 
@@ -89,7 +95,14 @@ x          long,auto
   self.lineMap  &= new TokLineMapQType ! preview line map (inert until MapInit arms mapOn)
   self.lineMap2 &= new TokLineMapQType
   self.noteQ    &= new NoteQType
+  self.logRows  &= new LogRowQType
   self.ppTerms  &= new StringTheory
+  self.roLines  &= new RoLineQType     ! --generated: the owner of each line (inert until RoInit arms roOn)
+  self.roRegs   &= new RoRegionQType
+  self.roText   &= new StringTheory
+  self.roFit    &= new RoFitQType      ! --txa=: where GenIntact placed the regions
+  self.roFitTxt &= new StringTheory
+  self.roFitOrgs &= new RoFitOrgQType
 
   clear(self.separatorA)               ! not really needed but initialize all to true
   loop x = 1 to size(separators)
@@ -142,14 +155,26 @@ VitTokenize.Destruct  Procedure()
   dispose(self.lineMap2)
   free(self.noteQ)
   dispose(self.noteQ)
+  free(self.logRows)
+  dispose(self.logRows)
   dispose(self.ppTerms)
+  free(self.roLines)    ! plain LONG rows
+  dispose(self.roLines)
+  free(self.roRegs)
+  dispose(self.roRegs)
+  dispose(self.roText)
+  free(self.roFit)
+  dispose(self.roFit)
+  dispose(self.roFitTxt)
+  free(self.roFitOrgs)
+  dispose(self.roFitOrgs)
 
 ! ------------------------------------------------------------------------------------
 VitTokenize.ParseText  Procedure(STRING pFileName)
 st          StringTheory
  code
   ! a file that is there and holds nothing is empty, not unreadable: it parses to no tokens
-  if not st.LoadFile(pFileName) and (st.winErrorCode or ~exists(clip(pFileName)))
+  if not st.LoadFile(pFileName) and (st.winErrorCode or ~exists(clip(pFileName)) or st.fileSize(clip(pFileName)) > 0)
     self.FreeToks()
     self.fileSize = 0
     message('Error in ParseText when trying to load file ' & clip(pFileName) & '||' & st.LastError)
@@ -186,6 +211,7 @@ pos            Long,auto
 svPos          Long,auto
 omitDir        Long              ! is this OMIT the DIRECTIVE, or a method that spells it?
 mergeGap       Long              ! the gap before a member dot is blanks only - the name merges across it
+mgStop         Long,auto         ! the label merge met a token with no text: it and every token after it are carried over unread
 x              Long,auto
 z              Long,auto
 depth          Long,auto
@@ -195,7 +221,9 @@ inContinuation Long
 inPicture      Long              ! inside an @P.../@K... picture, where ' ! and | are picture CONTENT, not
 picClose       String(1)         !   quote/comment/continuation. picClose is the closing delimiter, CASE-SENSITIVE
 picEsc         Long              !   per the LRM; picEsc handles @K's '\' escape (next char is a display char)
+picNum         Long              ! a number picture is on the line, @N10.2~ USD~: a tilde after its digits starts its text
 colonCount     long,auto
+deepTo         long              ! the second colon of the deep assignment `:=:` the colon pass is at, 0 = none
 spA            string(1),auto    ! a spaced comparison: its first half
 spGap          long,auto         !   and the length of the blanks after it
 newQ           &TokenQType       ! colon-merge rebuild target
@@ -204,17 +232,24 @@ row           long
             END
 mergedTx    StringTheory         ! merged token text builder
 consumedTo  long,auto
+brkName     long,auto            ! the colon the colon pass is at stands inside a subscript and is part of a name
 lastQx      long,auto
 prevType    string(1),auto
 currType    string(1)
+picDash     long                 ! 1 = the previous token was a date or time picture, 2 = and then a '-' glued to it: a B glued after is the picture's
 prevCh      string(1)            ! the PREVIOUS token when it was a single character ('&' ',' etc), which is what tells an attribute or a reference from a declaration
 prevStrIx   long                 ! token index of a declaration-structure keyword (the promotion list below). They open only in DECLARATION position - next token ',' '(' or EOL
 prevBrkIx   long                 ! token index of a BREAK just seen (0 = none). BREAK is a report STRUCTURE only when a '(' follows; bare BREAK is a statement.
+prevPic     long                 ! the previous token was a picture, `@D6`: a '.' straight after it is its separator, never a block end
 prevLoop    long                 ! previous token was LOOP - so an UNTIL/WHILE here is the loop HEADER (pre-test, still needs an END), not the post-test terminator
 parenDep    long                 ! '(' depth within the STATEMENT - a structure keyword inside parentheses is a parameter type or an attribute, never a block
 stmtTok     long                 ! which token of its STATEMENT this one is, 1 = the first. A declaration structure stands at 1, or at 2 after a label
 stmtLbl     long                 !   ... and the statement's first token stands in column 1, where a label goes
 prevStrCall long                 !   ... and that keyword stands first in a statement of a CODE body, where a CALL goes
+txSec       long                 ! the text is a template export: its sections are judged one by one
+skFrom      long,auto            ! where SectionKind starts to read
+secCall     long                 ! the section in hand has no END: a structure word standing first in it is a call
+strNmIx     long                 ! token index of a structure word in a CODE body: unless the next token opens it, it is a NAME
 inCode      long                 ! inside a CODE body: from CODE, or a ROUTINE header, to the next PROCEDURE header or DATA
 mapDep      long                 ! inside a MAP: 1 for the MAP itself, one more for each MODULE open inside it
 mpAlone     long,auto            ! the word MAP stands alone in its statement: a line end, a ';' or a '.' follows it, or nothing
@@ -224,13 +259,22 @@ strBefore   StringTheory
 tempST      StringTheory
 svBefore    StringTheory         ! the strBefore accumulated up to (and only) the OMIT keyword
 termStk     StringTheory         ! the terminators of the COMPILE and conditional OMIT blocks still open, innermost last
+ptLit       StringTheory         ! PpTermNote's literal: here, so that it is not made afresh for every literal
+ctTm        StringTheory         ! CutAt in: the end marker looked for
+ctFrom      long,auto            !   and the first byte of the text it is looked for in
+tailAt      long                 ! the text on this row that the compiler leaves out: its first byte, 0 = none,
+tailEnd     long                 !   and its last
+tailTok     long                 ! the token in hand is such a text
+dirRow      long                 ! the token that is the row left out under a directive (DirCont)
 !--------
 ! following are really for GetNextToken but put here for speed
 inComment   Long,auto
 inQuotes    Long,auto
+gnE         Long,auto            ! the end of a run of blanks, or of a comment
 !startPos    Long,auto
 !--------
  code
+  self.nEdit += 1
   self.FreeToks()
   self.ppTerms.FreeLines()                                                             ! the terminators are this text's own
 
@@ -250,7 +294,9 @@ inQuotes    Long,auto
       if Tok._DataEnd or strBefore._DataEnd
         do AddToken
         if tok._DataEnd > 2 and tok.valuePtr[1] = '''' then do PpTermNote.             ! a literal - the terminator of an OMIT or COMPILE when those two tokens stand in front of it
-        if tok._DataEnd = 1 and tok.valuePtr[1] = '<10>' then do TermFold.
+        if tok._DataEnd = 1 and tok.valuePtr[1] = '<10>'
+          if termStk.records() then do TermFold.
+        end
         if self.ignoreOmittedCode and tok._DataEnd = 4 and upper(tok.valueptr[1 : 4]) = 'OMIT'
           do OmitIsDirective                                                           ! a METHOD named Omit is not the directive
           if omitDir
@@ -275,6 +321,9 @@ inQuotes    Long,auto
       if tok._dataEnd > 2 and tok.startsWith('''') and tok.endsWith('''')
         tempST.setvalue(tok)
         tempST.unquote('''')                                                           ! store the string we will search for end of OMIT
+        tempST.replace('''''', '''')                                                   !   with '' read as one quote, as the compiler reads it
+        tempST.replace('<<<<', '<<')
+        tempST.replace('{{{{', '{{')
         if tempST._DataEnd                                                             ! a terminator ending in a blank or a tab: ClipLines must leave the line holding it alone
           if tempST.valuePtr[tempST._DataEnd] = ' ' or tempST.valuePtr[tempST._DataEnd] = '<9>' then self.ppTerms.addLine(tempST.getValue()).
         end
@@ -300,7 +349,7 @@ inQuotes    Long,auto
             strBefore.append(tempST)                                                   ! we append all the chars in the omit to the "before" string
             state = 4                                                                  ! finished with omit but want to preserve 'before' text when getting next token
             pos += 1
-            do TermFold
+            if termStk.records() then do TermFold.
             cycle
           else
             ! end of file found - no further lines
@@ -342,12 +391,15 @@ inQuotes    Long,auto
     if x > records(self.tokens) then break.
     get(self.tokens, x)
     if errorcode() then break.
+    if x > deepTo and not self.tokens.tok &= NULL and size(self.tokens.tok) = 1 and self.tokens.tok = ':' then do DeepColon.
+    brkName = 0
+    if depth and not self.tokens.tok &= NULL and size(self.tokens.tok) = 1 and self.tokens.tok = ':' and self.tokens.strBefore &= NULL then do BracketColon.
     if not self.tokens.tok &= NULL and size(self.tokens.tok) = 1
       if self.tokens.tok = '['
         depth += 1
-      elsif depth
+      elsif depth and ~brkName
         if self.tokens.tok = ']' then depth -= 1.
-      elsif self.tokens.tok = ':' and records(newQ) > 0 and self.tokens.strBefore &= NULL ! records(newQ)>0 =  no-previous-token guard
+      elsif self.tokens.tok = ':' and records(newQ) > 0 and self.tokens.strBefore &= NULL and x > deepTo ! records(newQ)>0 =  no-previous-token guard
         colonCount = 1                                                                 ! run of adjacent ':' tokens starting at x
         loop
           get(self.tokens, x + colonCount)
@@ -418,8 +470,8 @@ inQuotes    Long,auto
 
   ! look for reference prototypes like *STRING
   loop x = 1 to self.records()
-    tok.setValue(self.getTok(x))
-    if tok._DataEnd = 1 and tok.valueptr[1] = '*'
+    get(self.tokens, x)
+    if ~errorcode() and not self.tokens.tok &= NULL and size(self.tokens.tok) = 1 and self.tokens.tok = '*'
       case val(self.getTok(x-1))                                                       ! val() reads the FIRST BYTE, which is safe in THIS position: '(' and ',' are delimiters and always stand
                                                                                        !   alone, and the '<<' tested for is the omittable-parameter marker that opens a prototype argument.
                                                                                        !   No multi-character token that could appear immediately before a '*TYPE' starts with one of them.
@@ -435,7 +487,8 @@ inQuotes    Long,auto
 
   ! look for deep assignments ':=:' where this is in three consecutive tokens without any spacing between
   loop x = 1 to self.records()
-    if self.getTok(x) = ':'
+    get(self.tokens, x)
+    if ~errorcode() and not self.tokens.tok &= NULL and self.tokens.tok = ':'
       Get(self.tokens, x+1)
       if ~errorcode() and self.tokens.strBefore &= NULL and (not self.tokens.tok &= NULL) and self.tokens.tok = '='
         Get(self.tokens, x+2)
@@ -501,13 +554,72 @@ inQuotes    Long,auto
   end                                                                                  !loop
 
   ! check if we can merge labels  eg.  x.y.getvalue() then combine x.y
+  ! ONE FORWARD PASS INTO A FRESH QUEUE, as the colon pass above and for its reason: a token taken out of
+  ! the middle of the queue moves every row after it. Each token is read once and carried over, so the
+  ! three tokens of a name are the LAST three rows carried over: the join rewrites the third-last row and
+  ! takes the last two off the END, which moves nothing. The token that decided the join is then looked at
+  ! as the token after a label, so a chained a.b.c joins left to right.
+  newQ &= new TokenQType
+  mgStop = 0
   state = 0
   loop x = 1 to records(self.tokens)
     get(self.tokens,x)
-    if errorcode() or self.Tokens.tok &= NULL then break.                              ! no more tokens
-    case state
+    if errorcode() then break.
+    if self.Tokens.tok &= NULL then mgStop = 1.                                        ! no more tokens to look at
+    if state = 3 and ~mgStop                                                           ! have label.label
+      ! the 'or' test merges a dotted name that is not a call (ST._dataEnd) even without pMergeLabels:
+      if pMergeLabels or self.tokens.tok <> '('                                        ! the variable checks read such a name as ONE token
+        ! combine labels
+        lastQx = records(newQ)                                                         ! the name is the last three rows carried over
+        get(newQ, lastQx - 2)
+        mergedTx.setValue(newQ.tok)
+        mergedTx.append('.')
+        get(newQ, lastQx)
+        mergedTx.append(newQ.tok)
+        dispose(newQ.tok)                                                              ! the second label and the dot go, last row first
+        dispose(newQ.strBefore)
+        delete(newQ)
+        get(newQ, lastQx - 1)
+        if self.keepSpell and (not newQ.strBefore &= NULL or not self.spellQ &= NULL)  ! blanks before the dot, or a name of this text has some:
+          self.SpellHold(newQ, lastQx - 1, mergedTx)                                   !   what was written is kept beside the joined name
+        end
+        dispose(newQ.tok)
+        dispose(newQ.strBefore)
+        delete(newQ)
+        get(newQ, lastQx - 2)                                                          ! combine three tokens into one
+        dispose(newQ.tok)
+        newQ.tok &= new STRING(mergedTx._DataEnd)
+        newQ.tok  = mergedTx.getValue()
+        if not self.spellPend &= NULL then self.SpellSet(address(newQ.tok)).
+        self.tokens.lineNo      = newQ.lineNo                                          ! TokenType reads the token buffer, so the joined row is put there for it
+        self.tokens.firstOnLine = newQ.firstOnLine
+        self.tokens.strBefore  &= newQ.strBefore
+        self.tokens.tok        &= newQ.tok
+        self.tokens.type        = newQ.type
+        self.tokens.varType     = newQ.varType
+        self.tokens.level       = newQ.level
+        self.TokenType()
+        newQ.type  = self.tokens.type
+        newQ.level = self.tokens.level
+        put(newQ)
+        if self.tokens.type <> vt:label
+          if self.stopIt
+            self.TraceIt('expected label but got type [' & self.tokens.type & ']' &    |
+               '<13,10>Token No: ' & (lastQx - 2)                                 &    |
+               '<13,10>Line No: ' & self.tokens.LineNo                            &    |
+               '<13,10>Tok: [' & choose(~self.tokens.tok &= Null,self.tokens.tok,'') & ']')
+          end
+        end
+        get(self.tokens, x)                                                            ! the token in hand again: it is looked at as the token after a label
+        state = 1
+      else
+        state = 4                                                                      ! a call: the name stays three tokens, and nothing more is asked of this token
+      end
+    end
+    case choose(~mgStop, state, 5)
     of 0                                                                               ! looking for label
-      if self.tokens.type = vt:label
+      if self.tokens.type = vt:label                                                   |
+         or self.tokens.type = vt:reservedWord and instring(' ' & upper(self.tokens.tok) & ' ', strucNames, 1, 1)
         state = 1
       end
     of 1                                                                               ! have label looking for dot
@@ -525,6 +637,10 @@ inQuotes    Long,auto
       ! change to the user's layout, and it is bounded: nothing is written unless the file
       ! changed for some other reason, so this only ever appears in a file being rewritten
       ! already - the same bargain ClipLines makes.
+      ! WHAT WAS WRITTEN IS KEPT BESIDE THE NAME (SpellHold, SpellSet), for a caller that must write the
+      ! file as it was written - a style that adds comment lines and nothing else. It sets keepSpell,
+      ! and a JoinToks of the whole stream then writes `x.y .getvalue()` with its gap. The token's
+      ! own text is the joined name either way, which is what every lookup reads.
       ! ONLY BLANKS. A comment, a continuation bar or a line break in that gap is not a name
       ! with a space in it, and crossing one would splice two different lines into one token.
       ! AND ONLY BEFORE THE DOT: state 2 below stays strict, because a dot followed by a space
@@ -553,7 +669,8 @@ inQuotes    Long,auto
       if mergeGap
         state = 2
       else
-        state = choose(self.tokens.type = vt:label)
+        state = choose(self.tokens.type = vt:label                                     |
+                       or self.tokens.type = vt:reservedWord and instring(' ' & upper(self.tokens.tok) & ' ', strucNames, 1, 1))
       end
     of 2                                                                               ! have label. looking for another label
       ! NO GAP AFTER THE DOT - asked of the trivia itself, not of BufColOne. BufColOne answers 0
@@ -565,39 +682,41 @@ inQuotes    Long,auto
       ! or a folded OMIT block, sit in that gap, and merging across it would throw them away with the
       ! token - `n = G.|  ! the count` over `qty` would come out as one line with the comment gone.
       ! Such a name stays three tokens, and the END walk below does not take its dot for a terminator.
-      if self.tokens.strBefore &= NULL and self.tokens.type = vt:label
+      if self.tokens.strBefore &= NULL and (self.tokens.type = vt:label                |
+         or self.tokens.type = vt:reservedWord and instring(' ' & upper(self.tokens.tok) & ' ', strucNames, 1, 1))
         state = 3
       else
         state = 0
       end
-    of 3                                                                               ! have label.label
-      ! the 'or' test merges a dotted name that is not a call (ST._dataEnd) even without pMergeLabels:
-      if pMergeLabels or self.tokens.tok <> '('                                        ! the variable checks read such a name as ONE token
-        ! combine labels
-        self.SetTok(x-3,self.getTok(x-3) & '.' & self.getTok(x-1))                     ! combine three tokens into one
-        if self.tokens.type <> vt:label
-          if self.stopIt
-            self.TraceIt('expected label but got type [' & self.tokens.type & ']' &    |
-               '<13,10>Token No: ' & pointer(self.tokens)                         &    |
-               '<13,10>Line No: ' & self.tokens.LineNo                            &    |
-               '<13,10>Tok: [' & choose(~self.tokens.tok &= Null,self.tokens.tok,'') & ']')
-          end
-        end
-        self.DeleteTok(x-1)
-        self.DeleteTok(x-2)
-        x -= 3                                                                         ! go back to label
-        state = 1
-      else
-        state = 0
-      end
+    of 4
+      state = 0
     end
+    newQ.lineNo      = self.tokens.lineNo                                              ! carry the token over: the fields one by one, since each queue has its own buffer
+    newQ.firstOnLine = self.tokens.firstOnLine
+    newQ.strBefore  &= self.tokens.strBefore
+    newQ.tok        &= self.tokens.tok
+    newQ.type        = self.tokens.type
+    newQ.varType     = self.tokens.varType
+    newQ.level       = self.tokens.level
+    add(newQ)
   end                                                                                  !loop
+  free(self.tokens)                                                                    ! every row was carried over or joined, and a joined row's old text is disposed above
+  dispose(self.tokens)
+  self.tokens &= newQ
   ! ENDED ON `a.b`: the merge above is decided by the token AFTER the name, and there is none. A
   ! file always has one (its line ends), a fragment may not - InsertString finishes it against
   ! the token the fragment lands in front of.
   self.mergeTail = choose(state = 3)
 
 !  self.SetLineNumbers()
+
+  ! a text with no PROCEDURE and no CODE line, an include file of code for one, is judged as a SECTION is
+  if ~self.midLine
+    x = 1
+    skFrom = 1
+    do SectionKind
+  end
+  if self.startCode then inCode = 1.
 
   ! check for END statements including dots '.'
   loop x = 1 to records(self.tokens)
@@ -644,11 +763,17 @@ inQuotes    Long,auto
 
     ! WHICH TOKEN OF ITS STATEMENT THIS IS, for the declaration-position test further down. A
     ! statement starts after an EOL or a ';', the same boundary parenDep resets at.
+    if ~stmtTok and not self.Tokens.strBefore &= NULL and size(self.Tokens.strBefore) > 3
+      if instring('!<2>[', self.Tokens.strBefore, 1, 1) then do NewSection.            ! a new section of a template export: the engine has
+    end                                                                                !   made its [SOURCE] line a comment, marked so
+    if ~stmtTok and self.Tokens.tok = '[' then do NewSection.                          ! or the line is read as it stands
     if size(self.Tokens.tok) = 1 and (self.Tokens.tok[1] = '<10>' or self.Tokens.tok[1] = ';')
       stmtTok = 0
     else
       stmtTok += 1
-      if stmtTok = 1 then stmtLbl = self.BufColOne().
+      if stmtTok = 1
+        stmtLbl = self.BufColOne()
+      end
     end
 
     ! WHERE THE STATEMENT STANDS: IN A CODE BODY, IN A MAP, OR IN DATA - for the same test. A CODE
@@ -666,24 +791,69 @@ inQuotes    Long,auto
     if self.Tokens.Type = vt:reservedWord
       case upper(self.Tokens.tok)
       of 'CODE'
-        if stmtTok = 1 and ~stmtLbl then inCode = 1.
+        ! the line that starts the body is the word first in its statement; anywhere else, and with an assignment, a '[',
+        ! a '{{' or a member behind it, it is a name - `x = Code`, `Code = 1`
+        mpAlone = choose(stmtTok <= 2 and (stmtTok = 1 or stmtLbl))
+        if stmtTok = 1 and ~stmtLbl and x < records(self.tokens)
+          get(self.tokens, x + 1)
+          if ~errorcode() and not self.tokens.tok &= NULL
+            case self.tokens.tok
+            of '=' orof '+=' orof '-=' orof '*=' orof '/=' orof '%=' orof '^=' orof '&=' orof ':=:' orof '[' orof '{{'
+              mpAlone = 0
+            of '.'
+              get(self.tokens, x + 2)
+              if ~errorcode() and not self.tokens.tok &= NULL and self.tokens.strBefore &= NULL and self.tokens.type = vt:label then mpAlone = 0.
+            end
+          end
+          get(self.tokens, x)
+        end
+        if ~mpAlone
+          self.Tokens.Type = vt:label
+          put(self.tokens)
+        elsif stmtTok = 1 and ~stmtLbl
+          inCode  = 1
+          secCall = 0
+        end
       of 'ROUTINE'
         if stmtTok = 2 and stmtLbl then inCode = 1.
-      of 'DATA'      orof 'SECTION'
-        if stmtTok = 1 then inCode = 0.
+      of 'DATA'
+        ! the section line is the word alone in its statement, indented; anywhere else it is a name - `data = 1`, `data LONG`
+        mpAlone = 1
+        if x < records(self.tokens)
+          get(self.tokens, x + 1)
+          if ~errorcode() and not self.tokens.tok &= NULL
+            if size(self.tokens.tok) > 1 or ~inlist(self.tokens.tok, '<10>', ';') then mpAlone = 0.
+          end
+          get(self.tokens, x)
+        end
+        if stmtTok = 1 and ~stmtLbl and mpAlone
+          inCode  = 0
+          secCall = 0
+        else
+          self.Tokens.Type = vt:label
+          put(self.tokens)
+        end
+      of 'SECTION'
+        if stmtTok = 1
+          inCode  = 0
+          secCall = 0
+          skFrom  = x + 1
+          do SectionKind
+        end
       of 'PROCEDURE' orof 'FUNCTION'
-        inCode = 0
+        inCode  = 0
+        secCall = 0
       end
     elsif self.Tokens.Type = vt:Map and self.Tokens.Level = '+'
       mpAlone = 1
       if x < records(self.tokens)
         get(self.tokens, x + 1)
         if ~errorcode() and not self.tokens.tok &= NULL
-          if size(self.tokens.tok) > 1 or ~inlist(self.tokens.tok, '<10>', ';', '.') then mpAlone = 0.
+          if self.tokens.type <> vt:notCode and (size(self.tokens.tok) > 1 or ~inlist(self.tokens.tok, '<10>', ';', '.')) then mpAlone = 0.
         end
         get(self.tokens, x)
       end
-      if stmtTok = 1 and ~stmtLbl and ~inCode and mpAlone
+      if stmtTok = 1 and ~stmtLbl and ~inCode and ~secCall and mpAlone
         mapDep = 1
       else                                                                             ! a NAME spelled Map - a column-1 label, a use in code, a word later in
         self.Tokens.Level = ' '                                                        !   a statement: the LRM lets MAP be a label, and only the structure
@@ -723,7 +893,8 @@ inQuotes    Long,auto
         put(self.tokens)
       end
     end
-    prevLoop = choose(upper(self.Tokens.tok) = 'LOOP')
+    ! LOOP here, BREAK and END below: the first letter is tested before the token is upper-cased, and no token with another first letter is the word
+    prevLoop = choose((val(self.Tokens.tok) = 76 or val(self.Tokens.tok) = 108) and upper(self.Tokens.tok) = 'LOOP')
 
     ! BREAK IS BOTH, and the two are told apart by ONE token.
     !     break1  BREAK(BOO:ResServId)    a REPORT structure - it has an END
@@ -745,7 +916,7 @@ inQuotes    Long,auto
     ! BREAK takes the declaration-position guard too, or
     ! `st.break('x')` would promote exactly as `st.join(` would without it.
     ! Same four conditions as the guard below.
-    if upper(self.Tokens.tok) = 'BREAK' and ~parenDep and prevCh <> '&' and prevCh <> ',' and prevCh <> '.'
+    if (val(self.Tokens.tok) = 66 or val(self.Tokens.tok) = 98) and upper(self.Tokens.tok) = 'BREAK' and ~parenDep and prevCh <> '&' and prevCh <> ',' and prevCh <> '.'
       prevBrkIx = x
     else
       prevBrkIx = 0
@@ -768,7 +939,8 @@ inQuotes    Long,auto
     if prevStrCall and self.Tokens.tok <> ',' then prevStrIx = 0.
     if prevStrIx
       if self.Tokens.tok = ',' or self.Tokens.tok = '('                                |
-         or (size(self.Tokens.tok) = 1 and self.Tokens.tok = '<10>')
+         or (size(self.Tokens.tok) = 1 and self.Tokens.tok = '<10>')                   |
+         or self.Tokens.type = vt:notCode                                              ! an end marker: the statement ends in front of it
         get(self.tokens, prevStrIx)
         self.Tokens.Level = '+'
         put(self.tokens)
@@ -776,6 +948,18 @@ inQuotes    Long,auto
         if mapDep then mapDep += 1.
         get(self.tokens, x)                                                            ! restore the buffer the loop is on
       end
+    end
+    ! A STRUCTURE WORD IN A CODE BODY THAT THE TOKEN AFTER IT DID NOT OPEN IS A NAME: `Tab = 1`,
+    ! `CASE Option`, `Keep(Header)`, `Report{PROP:Preview}`, a call `Report()`. It is typed as one,
+    ! so every pass that reads names sees it as it sees any other.
+    if strNmIx
+      get(self.tokens, strNmIx)
+      if self.Tokens.Level <> '+'
+        self.Tokens.Type = vt:label
+        put(self.tokens)
+      end
+      get(self.tokens, x)
+      strNmIx = 0
     end
     ! The paren-depth demotion above tests for level '+', and these keywords default to
     ! BLANK, so it never fires for them. Its condition, and three more, guard the promotion:
@@ -815,8 +999,13 @@ inQuotes    Long,auto
       orof 'OPTION'    orof 'MODULE'
         if stmtTok = 1 or stmtTok = 2 and stmtLbl then prevStrIx = x.
         if mapDep and upper(self.Tokens.tok) <> 'MODULE' then prevStrIx = 0.
-        prevStrCall = choose(inCode and stmtTok = 1)
+        prevStrCall = choose(inCode or secCall and stmtTok = 1)
+        if prevStrIx and txSec and ~prevStrCall and stmtTok = 2 then do GotoLabel.
       end
+    end
+    ! the word after a member dot is a member, `st.queue()`, and keeps its type
+    if (inCode or prevStrIx and prevStrCall) and self.Tokens.Type = vt:reservedWord and prevCh <> '.'
+      if instring(' ' & upper(self.Tokens.tok) & ' ', strucNames, 1, 1) then strNmIx = x.
     end
     ! OLE takes an END, so it must appear in BOTH lists. Absent from them,
     ! TokenIsReservedWord returns FALSE and it types as a plain label.
@@ -850,25 +1039,40 @@ inQuotes    Long,auto
     ! which must open ONE level, not two. That is the whole distinction, and it needs the
     ! previous token - which is why prevCh is kept here in the walk and tested at the promotion.
     prevCh = choose(size(self.Tokens.tok) = 1, self.Tokens.tok, ' ')                   ! for the NEXT iteration
+    ! THE B OF `@D10-B` IS THE PICTURE'S (blank when zero), not a name
+    if picDash = 2 and self.Tokens.type = vt:label and self.Tokens.strBefore &= NULL and upper(self.Tokens.tok) = 'B'
+      self.Tokens.type = ' '
+      put(self.tokens)
+    end
+    if picDash = 1 and self.Tokens.tok = '-' and self.Tokens.strBefore &= NULL
+      picDash = 2
+    else
+      picDash = choose(size(self.Tokens.tok) > 2 and self.Tokens.tok[1] = '@'          |
+                       and (upper(self.Tokens.tok[2]) = 'D' or upper(self.Tokens.tok[2]) = 'T'))
+    end
 
 
-    if size(self.Tokens.tok) = 1
+    if self.Tokens.type = vt:notCode                                                   ! no code: an END in it closes nothing
+    elsif size(self.Tokens.tok) = 1
       if self.Tokens.tok = '.'
         self.Tokens.Type = vt:dot
-        currType = vt:dot
+        if ~prevPic then currType = vt:dot.
         put(self.tokens)
       end
-    elsif upper(self.Tokens.tok) = 'END'
+    elsif (val(self.Tokens.tok) = 69 or val(self.Tokens.tok) = 101) and upper(self.Tokens.tok) = 'END'
       currType = vt:end
       self.Tokens.Type = vt:end
       self.Tokens.Level = '-'
       put(self.tokens)
       if mapDep then mapDep -= 1.
     end
+    prevPic = choose(size(self.Tokens.tok) > 1 and self.Tokens.tok[1] = '@')
 
     if prevType <> vt:dot then cycle.
 
-    if (not self.Tokens.strBefore &= NULL)                                             ! there is ws after the dot
+    if self.Tokens.type = vt:notCode                                                   ! the statement ends in front of it
+      prevIsEnd = TRUE
+    elsif (not self.Tokens.strBefore &= NULL)                                          ! there is ws after the dot
       prevIsEnd = TRUE
       if self.Tokens.strBefore[1] = '|' then prevIsEnd = false.                        ! but a '|' straight after it continues a NAME (G.| over qty)
     else
@@ -918,69 +1122,70 @@ inQuotes    Long,auto
     if self.Tokens.firstOnLine and self.BufColOne() and self.tokens.type = vt:label
       !if decln[1] = '&' then decln = decln[2 : size(decln)].
       decln = upper(decln)
-      if decln[1 : 12] = 'STRINGTHEORY'
+      case decln
+      of 'STRINGTHEORY'
         self.tokens.varType = vt:StringTheory
-      elsif decln[1 : 6] = 'STRING' and (decln[7] = '(' or decln[7] = ' ')
+      of 'STRING'
         self.tokens.varType = vt:String
-      elsif decln[1 : 7] = 'CSTRING' and (decln[8] = '(' or decln[8] = ' ')
+      of 'CSTRING'
         self.tokens.varType = vt:CString
-      elsif decln[1 : 7] = 'PSTRING' and (decln[8] = '(' or decln[8] = ' ')
+      of 'PSTRING'
         self.tokens.varType = vt:PString
-      elsif decln[1 : 7] = 'ASTRING' and (decln[8] = '(' or decln[8] = ' ')
+      of 'ASTRING'
         self.tokens.varType = vt:AString
-      elsif decln[1 : 4] = 'LONG' or decln[1 : 6] = 'SIGNED' or decln[1 : 8] = 'UNSIGNED'
+      of 'LONG'         orof 'SIGNED' orof 'UNSIGNED'
         self.tokens.varType = vt:Long
-      elsif decln[1 : 4] = 'BYTE'
+      of 'BYTE'
         self.tokens.varType = vt:Byte
-      elsif decln[1 : 4] = 'REAL'
+      of 'REAL'
         self.tokens.varType = vt:Real
-      elsif decln[1 : 7] = 'DECIMAL'
+      of 'DECIMAL'
         self.tokens.varType = vt:Decimal
-      elsif decln[1 : 5] = 'ULONG'
+      of 'ULONG'
         self.tokens.varType = vt:ULong
-      elsif decln[1 : 5] = 'SHORT'
+      of 'SHORT'
         self.tokens.varType = vt:Short
-      elsif decln[1 : 6] = 'USHORT'
+      of 'USHORT'
         self.tokens.varType = vt:UShort
-      elsif decln[1 : 9] = 'PROCEDURE'
+      of 'PROCEDURE'
         self.tokens.varType = vt:Procedure
-      elsif decln[1 : 7] = 'ROUTINE'
+      of 'ROUTINE'
         self.tokens.varType = vt:Routine
-      elsif decln[1 : 5] = 'GROUP'
+      of 'GROUP'
         self.tokens.varType = vt:Group
-      elsif decln[1 : 5] = 'CLASS'
+      of 'CLASS'
         self.tokens.varType = vt:Class
-      elsif decln[1 : 3] = 'ANY'
+      of 'ANY'
         self.tokens.varType = vt:Any
-      elsif decln[1 : 5] = 'QUEUE'
+      of 'QUEUE'
         self.tokens.varType = vt:Queue
-      elsif decln[1 : 6] = 'EQUATE'
+      of 'EQUATE'
         self.tokens.varType = vt:Equate
-      elsif decln[1 : 8] = 'PDECIMAL'
+      of 'PDECIMAL'
         self.tokens.varType = vt:PDecimal
-      elsif decln[1 : 4] = 'LIKE'
+      of 'LIKE'
         self.tokens.varType = vt:Like
-      elsif decln[1 : 4] = 'FILE'
+      of 'FILE'
         self.tokens.varType = vt:File
-      elsif decln[1 : 4] = 'VIEW'
+      of 'VIEW'
         self.tokens.varType = vt:View
-      elsif decln[1 : 3] = 'KEY'
+      of 'KEY'
         self.tokens.varType = vt:Key                                                   ! KEY has a type of its own
-      elsif decln[1 : 4] = 'BLOB'
+      of 'BLOB'
         self.tokens.varType = vt:Blob
-      elsif decln[1 : 4] = 'MEMO'
+      of 'MEMO'
         self.tokens.varType = vt:Memo
-      elsif decln[1 : 4] = 'DATE'
+      of 'DATE'
         self.tokens.varType = vt:Date
-      elsif decln[1 : 4] = 'TIME'
+      of 'TIME'
         self.tokens.varType = vt:Time
-      elsif decln[1 : 6] = 'WINDOW'
+      of 'WINDOW'
         self.tokens.varType = vt:Window
-      elsif decln[1 : 5] = 'SREAL'
+      of 'SREAL'
         self.tokens.varType = vt:SReal
-      elsif decln[1 : 7] = 'BFLOAT4'
+      of 'BFLOAT4'
         self.tokens.varType = vt:BFloat4
-      elsif decln[1 : 7] = 'BFLOAT8'
+      of 'BFLOAT8'
         self.tokens.varType = vt:BFloat8
       else
         self.traceIt('tok ' & x & '-' & self.tokens.tok & ' has declaration ' & decln)
@@ -1018,8 +1223,6 @@ inQuotes    Long,auto
       if self.tokens.tok <> '&' then decln = self.tokens.tok.                          ! do not include '&' on reference vars
     end
   end
-  self.traceIt = false
-
   self.CheckLevels()                                                                   ! check levels do not go negative
 
 
@@ -1038,6 +1241,105 @@ inQuotes    Long,auto
 ! no test - `x.Omit` is one token and does not read as OMIT at all - and ':' cannot appear here,
 ! because the colon spelling substitutes for a member dot on every structure EXCEPT a CLASS, and
 ! only a class has methods.
+! ---- x is the first token of a section of a template export ----
+NewSection routine
+  txSec   = 1
+  inCode  = 0
+  secCall = 0
+  skFrom  = x
+  do SectionKind
+
+! ---- a .txa: a word at x behind a label in column 1. A label that a GOTO of the same procedure jumps to
+!      stands in code, so the word is a call. The queue is put back on x. ----
+GotoLabel routine
+  data
+glNm  string(vt:maxVarLen),auto
+glX   long,auto
+glBy  long(-1)
+  code
+  get(self.tokens, x - 1)
+  if ~errorcode() and not self.tokens.tok &= NULL
+    glNm = upper(self.tokens.tok)
+    loop 2 times ! back to the PROCEDURE line above, then on to the next one
+      glX = x + glBy
+      loop while glX >= 1 and glX < records(self.tokens)
+        get(self.tokens, glX)
+        if errorcode() or self.tokens.tok &= NULL then break.
+        case upper(self.tokens.tok)
+        of 'PROCEDURE' orof 'FUNCTION'
+          break
+        of 'GOTO'
+          get(self.tokens, glX + 1)
+          if ~errorcode() and not self.tokens.tok &= NULL and upper(self.tokens.tok) = glNm then prevStrCall = 1.
+        end
+        glX += glBy
+      end
+      glBy = 1
+    end
+  end
+  get(self.tokens, x)
+
+! ---- the lines from skFrom on: do they hold code? Their first telling statement says so - an
+!      assignment, or one that opens with IF, LOOP, RETURN and the like, is code; a CODE line or a
+!      PROCEDURE has data in front of it. With neither, lines that hold no END hold no structure, so a
+!      structure word standing first in a statement is a call. They end at the next SECTION, and in
+!      a template export at its next section. The queue is put back on x. ----
+SectionKind routine
+  data
+skX    long,auto
+skTok  long,auto
+skEnd  long
+  code
+  skTok = choose(skFrom > x)
+  loop skX = skFrom to records(self.tokens)
+    get(self.tokens, skX)
+    if errorcode() then break.
+    if self.tokens.tok &= NULL then cycle.
+    if ~skTok and skX > skFrom and not self.tokens.strBefore &= NULL
+      if instring('!<2>[', self.tokens.strBefore, 1, 1) then break.
+    end
+    if ~skTok and skX > skFrom and self.tokens.tok = '[' then break.
+    case self.tokens.tok
+    of '<10>' orof ';'
+      skTok = 0
+      cycle
+    end
+    skTok += 1
+    case upper(self.tokens.tok)
+    of 'PROGRAM'   orof 'MEMBER'
+      if skTok = 1
+        skEnd = 1
+        break
+      end
+    of 'IF'        orof 'CASE'     orof 'LOOP'    orof 'EXECUTE' orof 'ACCEPT' orof 'DO' orof 'RETURN' orof 'CYCLE' orof 'EXIT' orof 'GOTO' orof 'BEGIN'
+      if skTok <= 2 then inCode = 1 ; break.
+    of '='         orof '+='       orof '-='      orof '*='      orof '/='     orof '&=' orof ':=:'
+      if skTok = 2 then inCode = 1 ; break.
+    of 'CODE'      orof 'DATA'
+      if skTok = 1 and ~self.BufColOne() then break. ! in column 1 it is a field's name
+    of 'SECTION'
+      if skTok = 1 then break.
+    of 'PROCEDURE' orof 'FUNCTION' orof 'ROUTINE'
+      skEnd = 1
+      break
+    of 'END'
+      skEnd = 1
+    of '.'                                           ! an END too, but for the dot of a method call: a name is glued to that one
+      get(self.tokens, skX + 1)
+      if errorcode() or self.tokens.tok &= NULL or not self.tokens.strBefore &= NULL
+        skEnd = 1
+      else
+        case val(self.tokens.tok[1])
+        of 65 to 90 orof 97 to 122 orof 95           ! a letter or '_'
+        else
+          skEnd = 1
+        end
+      end
+    end
+  end
+  if ~inCode and ~skEnd then secCall = 1.
+  get(self.tokens, x)
+
 OmitIsDirective routine
   data
 odN long,auto
@@ -1062,8 +1364,8 @@ odN long,auto
 !      A directive that starts its statement - after a line break or a ';', where the pre-processor
 !      takes one - also puts its terminator on termStk, so that TermFold can find the line that
 !      ends the block. The rest of the directive's own line after its closing ')' is searched
-!      first: measured, a terminator in its comment ends the block on that line, so nothing is
-!      put on termStk. The condition is not searched: measured, COMPILE('End', EndIt = 1) keeps
+!      first: measured, a terminator in its comment ends the block on that line in a build that
+!      leaves the block out, but not in one that compiles it. The condition is not searched: measured, COMPILE('End', EndIt = 1) keeps
 !      its block open. When the ')' is not on this line - a '|' or a '!' comes first - nothing
 !      on it is searched, and the rows after it are searched as continuation rows (TermCont).
 !      A method call never starts its statement with the word, so it puts nothing there. ----
@@ -1077,7 +1379,6 @@ ptAt  long
 ptZ   long,auto
 ptDep long,auto
 ptQ   byte
-ptLit StringTheory
   code
   ptN = records(self.tokens)
   if ptN < 3 then exit.
@@ -1100,14 +1401,17 @@ ptLit StringTheory
       end
     end
   end
-  get(self.tokens, ptN) ! restore the buffer AddToken just wrote
+  get(self.tokens, ptN)          ! restore the buffer AddToken just wrote
   if ~ptDir then exit.
   ptLit.setValue(tok)
   ptLit.unquote('''')
+  ptLit.replace('''''', '''')
+  ptLit.replace('<<<<', '<<')
+  ptLit.replace('{{{{', '{{')
   if ~ptLit._DataEnd then exit.
   if ptLit.valuePtr[ptLit._DataEnd] = ' ' or ptLit.valuePtr[ptLit._DataEnd] = '<9>' then self.ppTerms.addLine(ptLit.getValue()).
   if ptBeg
-    ptEol = st.findByte(10, pos)
+    ptEol = st.findByte(10, pos) ! <line feed>
     if ~ptEol then ptEol = st._DataEnd + 1.
     ptDep = 1
     loop ptZ = pos to ptEol - 1
@@ -1124,30 +1428,55 @@ ptLit StringTheory
       end
     end
     if ptAt and ptAt < ptEol
-      ptAt = st.findChars(ptLit.getValue(), ptAt)
-      if ptAt and ptAt < ptEol then ptBeg = 0.
+      ctFrom = ptAt
+      ptAt   = st.findChars(ptLit.getValue(), ptAt)
+      if ptAt and ptAt < ptEol
+        ctTm.setValue(ptLit)
+        do CutAt
+        ! A build that leaves the block out ends it here; one that compiles it reads on to the next
+        ! line that holds the terminator (measured), so it is still looked for. But with a `;` after
+        ! the bracket every build ends it here (measured). And a terminator that could be code
+        ! itself, as `End`, is not looked for: a later line `End` may close a structure. One that
+        ! begins or ends with a character no statement begins or ends with is not code.
+        ptBeg = 0
+        ptZ   = ctFrom
+        loop while st.valuePtr[ptZ] = ' ' or st.valuePtr[ptZ] = '<9>'
+          ptZ += 1
+        end
+        if st.valuePtr[ptZ] = ';' then exit.
+        if ~instring(upper(ptLit.valuePtr[1]), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_:.?()[]'' ;', 1, 1) or ~instring(upper(ptLit.valuePtr[ptLit._DataEnd]), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_:.?()[]'' ;', 1, 1) then ptBeg = 1.
+      end
     end
   end
   if ptBeg then termStk.addLine(ptLit.getValue()).
 
 ! ---- THE LINE THAT ENDS A COMPILE BLOCK, OR AN OMIT WITH A CONDITION. The pre-processor ends
-!      such a block at the first line that holds its terminator, byte for byte. Measured, the
-!      search starts on the directive's own line: a terminator in that line's comment ends the
-!      block there, and the lines below it are code. A line that holds the terminator in front
-!      of any comment belongs to the directive and is not code. Read as code, a terminator
+!      such a block at the first line that holds its terminator, byte for byte. Measured, a
+!      build that leaves the block out starts the search on the directive's own line: a terminator
+!      in that line's comment ends the block there, and the lines below it are code. The terminator in front of any comment
+!      belongs to the directive and is not code. Read as code, a terminator
 !      spelled with a word - `**END**`, `END***`, `End of include` - would give the word a level,
 !      so the line would close the structure the block sits in and every scope below it would
 !      sit one level too shallow; inside a CLASS, the methods after it would be read as
 !      procedures of their own.
 !      PpTermNote has searched the directive's own line. So at the start of each line after it,
-!      while such a block is open, the line is searched for the terminator of the innermost one,
-!      byte for byte, as the pre-processor searches it. Found in front of any comment, the whole
+!      while such a block is open, the line is searched for the terminator of every open one,
+!      byte for byte, as the pre-processor searches it, and the outermost one found is the one
+!      the line ends. Found first on the line, the whole
 !      line goes into the trivia ahead of the next line, as a plain OMIT block does, and its
-!      words open and close nothing; the output is unchanged. Found only in a comment, the block
-!      ends with that line, and code in front of the comment is read as code: measured, it is in
-!      the build exactly when its block is. A line that holds the terminator of an OUTER open
-!      block ends that block and every one inside it, and stays code: an inner directive the
-!      compiler never read, because it stood in a block that was skipped, cannot close anything.
+!      words open and close nothing; the output is unchanged. Found after code, in front of any
+!      comment and not inside a string literal, the code is read as code, and the rest of the line
+!      is one token that opens and closes nothing (CutAt): measured, the compiler reads such a
+!      line up to the terminator. Found only in a comment or inside
+!      a literal, the block ends with that line, and the line is read as code -
+!      `OMIT('**a**b**')` under a block that ends at **a** is a directive, live in every build
+!      that compiles the block: measured, code in front of the comment is in the build exactly
+!      when its block is.
+!      A block opened inside the one the line ends: measured, a build that compiles it ends it
+!      on this line with the outer block, and a build that leaves it out reads nothing in it but
+!      its own terminator, so the line ends nothing there. Which builds leave it out is not known
+!      here. So a block inside it ends on this line too when its own terminator is on the line,
+!      and otherwise stays open: its terminator, further down, still ends it.
 !      On entry pos is the first byte of a line; each folded line moves it to the next one. ----
 TermFold routine
   data
@@ -1156,36 +1485,44 @@ tfZ    long,auto
 tfK    long,auto
 tfAt   long,auto
 tfQ    byte,auto
-tfLn   StringTheory
+tfLn   StringTheory ! #ok lint-routine-data-built - the routine is not done often enough for this to be worth moving
   code
   loop while termStk.records() and pos <= st._DataEnd
-    tfEol = st.findByte(10, pos)
+    tfEol = st.findByte(10, pos)                      ! <line feed>
     if ~tfEol then tfEol = st._DataEnd + 1.
     if tfEol = pos then break.
     tfLn.setValue(st.slice(pos, tfEol - 1))
     tfK = 0
-    loop tfZ = termStk.records() to 1 by -1
+    loop tfZ = 1 to termStk.records()
       if tfLn.findChars(termStk.getLine(tfZ)) then tfK = tfZ ; break.
     end
     if ~tfK then break.
-    if tfK < termStk.records()
-      loop while termStk.records() >= tfK
-        termStk.deleteLine(termStk.records())
-      end
-      break
+    loop tfZ = termStk.records() to tfK + 1 by -1
+      if tfLn.findChars(termStk.getLine(tfZ)) then termStk.deleteLine(tfZ).
     end
     tfQ = 0
     loop tfZ = 1 to tfLn._DataEnd
-      if tfLn.valuePtr[tfZ] = '''' then tfQ = 1 - tfQ.
-      if tfLn.valuePtr[tfZ] = '!' and ~tfQ then break.
+      if tfLn.valuePtr[tfZ] = ''''
+        tfQ = 1 - tfQ
+      elsif tfQ
+        tfLn.valuePtr[tfZ] = ' '
+      elsif tfLn.valuePtr[tfZ] = '!'
+        break
+      end
     end
     tfAt = 0
     if tfZ > 1
       tfLn.setLength(tfZ - 1)
       tfAt = tfLn.findChars(termStk.getLine(tfK))
     end
+    ctTm.setValue(termStk.getLine(tfK))
     termStk.deleteLine(tfK)
     if ~tfAt then break.
+    ctFrom = pos
+    loop while ctFrom < pos + tfAt - 1 and (st.valuePtr[ctFrom] = ' ' or st.valuePtr[ctFrom] = '<9>')
+      ctFrom += 1
+    end
+    if ctFrom < pos + tfAt - 1 then do CutAt ; break. ! code in front of it
     if state <> 4 then strBefore.free().
     strBefore.append(st.slice(pos, tfEol - 1))
     if tfEol > st._DataEnd
@@ -1201,29 +1538,149 @@ tfLn   StringTheory
 !      the first line that holds its terminator, byte for byte. GetNextToken reads the row after
 !      a '|' as part of the statement it continues and adds no line end in front of it, so
 !      TermFold never sees it; GetNextToken does this at the start of each such row instead. A
-!      row that holds the terminator of an open block ends that block and every one inside it.
-!      Its text stays code, wherever on it the terminator is: the statement it continues goes on
-!      on it, and folding the row away would cut that statement in two. On entry pos is the line
-!      feed in front of the row ----
+!      row that holds the terminator of an open block ends the outermost such block, and each
+!      block inside it whose own terminator is on the row too; the others stay open, as TermFold
+!      leaves them. Its text in front of the terminator stays code: the statement it
+!      continues goes on on it. The row from the terminator on is one token that is no code, as
+!      TermFold's is: measured, the statement ends there. On
+!      entry pos is the line feed in front of the row ----
 TermCont routine
   data
 tcEol  long,auto
 tcZ    long,auto
 tcK    long
-tcLn   StringTheory
+tcLn   StringTheory ! #ok lint-routine-data-built - the routine is not done often enough for this to be worth moving
   code
   if pos >= st._DataEnd then exit.
-  tcEol = st.findByte(10, pos + 1)
+  tcEol = st.findByte(10, pos + 1) ! <line feed>
   if ~tcEol then tcEol = st._DataEnd + 1.
   if tcEol = pos + 1 then exit.
   tcLn.setValue(st.slice(pos + 1, tcEol - 1))
-  loop tcZ = termStk.records() to 1 by -1
+  loop tcZ = 1 to termStk.records()
     if tcLn.findChars(termStk.getLine(tcZ)) then tcK = tcZ ; break.
   end
   if ~tcK then exit.
-  loop while termStk.records() >= tcK
-    termStk.deleteLine(termStk.records())
+  ctTm.setValue(termStk.getLine(tcK))
+  loop tcZ = termStk.records() to tcK by -1
+    if tcZ = tcK or tcLn.findChars(termStk.getLine(tcZ)) then termStk.deleteLine(tcZ).
   end
+  ctFrom = pos + 1
+  do CutAt
+
+! ---- WHERE A ROW'S CODE ENDS. The compiler reads a row that ends a block up to the block's end
+!      marker, and leaves out the rest of the row, a '|' there too (measured). So the row from the
+!      marker on, up to a comment, is made one token of type vt:notCode by GetNextToken: tailAt
+!      and tailEnd are its first and last byte. The marker ctTm is looked for from ctFrom to the
+!      end of the row, in front of any '!' or '|' and not inside a string literal; not found
+!      there, the row is read as it stands. ----
+CutAt routine
+  data
+ctZ   long,auto
+ctK   long
+ctEol long,auto
+ctQ   byte
+  code
+  if ~ctTm._DataEnd then exit.
+  ctEol = st.findByte(10, ctFrom)           ! <line feed>
+  if ~ctEol then ctEol = st._DataEnd + 1.
+  loop ctZ = ctFrom to ctEol - ctTm._DataEnd
+    if ~ctQ
+      if st.valuePtr[ctZ] = '!' then break. ! a marker that begins with it is a comment
+      if st.valuePtr[ctZ : ctZ + ctTm._DataEnd - 1] = ctTm.valuePtr[1 : ctTm._DataEnd] then ctK = ctZ ; break.
+      if st.valuePtr[ctZ] = '|' then break.
+    end
+    if st.valuePtr[ctZ] = '''' then ctQ = 1 - ctQ.
+  end
+  if ~ctK then exit.
+  tailAt  = ctK
+  tailEnd = ctEol - 1
+  loop ctZ = ctK + ctTm._DataEnd to ctEol - 1
+    if st.valuePtr[ctZ] = '!' then tailEnd = ctZ - 1 ; break.
+  end
+  do TailTrim
+
+! ---- the blanks at either end of the text from tailAt to tailEnd are the row's own; nothing but
+!      blanks is no text at all ----
+TailTrim routine
+  loop while tailAt <= tailEnd and (st.valuePtr[tailAt] = ' ' or st.valuePtr[tailAt] = '<9>')
+    tailAt += 1
+  end
+  loop while tailEnd > tailAt and (st.valuePtr[tailEnd] = ' ' or st.valuePtr[tailEnd] = '<9>')
+    tailEnd -= 1
+  end
+  if tailAt > tailEnd then tailAt = 0.
+
+! ---- A COMPILE OR OMIT LINE THAT ENDS IN A '|' AFTER ITS ')': measured, the compiler leaves out
+!      the row it goes on to, in every build, and the next one too when that row ends in a '|'
+!      itself. So the text of the row, up to a '|' or a comment, is one token of type vt:notCode.
+!      The row can still end the block, which TermCont has looked for. On entry pos is the line
+!      feed in front of the row. ----
+DirCont routine
+  data
+dcN    long,auto
+dcX    long,auto
+dcDep  long
+dcDir  byte
+dcQ    byte
+  code
+  dcN = records(self.tokens)
+  if ~dcN or pos >= st._DataEnd then exit.
+  get(self.tokens, dcN)
+  if errorcode() or self.tokens.tok &= NULL then exit.
+  if dirRow = dcN and self.tokens.type = vt:notCode
+    dcDir = 1
+  elsif self.tokens.tok = ')'
+    loop dcX = dcN to 3 by -1
+      get(self.tokens, dcX)
+      if errorcode() or self.tokens.tok &= NULL then break.
+      case self.tokens.tok
+      of ')'
+        dcDep += 1
+      of '('
+        dcDep -= 1
+        if dcDep then cycle.
+        get(self.tokens, dcX - 1)
+        if errorcode() or self.tokens.tok &= NULL then break.
+        if ~inlist(upper(self.tokens.tok), 'OMIT', 'COMPILE') then break.
+        get(self.tokens, dcX - 2)    ! it begins its statement
+        if ~errorcode() and not self.tokens.tok &= NULL
+          if self.tokens.tok = '<10>' or self.tokens.tok = ';' then dcDir = 1.
+        end
+        break
+      of '<10>'
+        break
+      end
+    end
+    get(self.tokens, dcN)            ! the buffer AddToken wrote
+  end
+  if ~dcDir then exit.
+  tailAt  = pos + 1
+  tailEnd = st.findByte(10, pos + 1) ! <line feed>
+  tailEnd = choose(~tailEnd, st._DataEnd, tailEnd - 1)
+  loop dcX = tailAt to tailEnd
+    case val(st.valuePtr[dcX])
+    of 39                            ! a quote
+      dcQ = 1 - dcQ
+    of 33 orof 124                   ! '!' orof '|'
+      if dcQ then cycle.
+      tailEnd = dcX - 1
+      break
+    end
+  end
+  do TailTrim
+  if tailAt then dirRow = dcN + 1.
+
+! ---- the colon at x opens a deep assignment when a '=' and a second ':' follow it with nothing
+!      between the three: `a :=: b`, `a:=:b`. deepTo is then the second colon. Neither colon is
+!      part of a name, so the colon pass leaves both alone and the three are joined into the
+!      one operator after it. The queue is put back on x. ----
+DeepColon routine
+  get(self.tokens, x + 1)
+  if ~errorcode() and self.tokens.strBefore &= NULL and (not self.tokens.tok &= NULL) and self.tokens.tok = '='
+    get(self.tokens, x + 2)
+    if ~errorcode() and self.tokens.strBefore &= NULL and (not self.tokens.tok &= NULL) and self.tokens.tok = ':' then deepTo = x + 2.
+  end
+  get(self.tokens, x)
 
 AddToken routine
   if Tok._DataEnd
@@ -1239,6 +1696,7 @@ AddToken routine
     self.tokens.strBefore &= NULL
   end
   self.TokenType() ! sets self.tokens.type
+  if tailTok then self.tokens.type = vt:notCode ; self.tokens.level = ' '.
   Add(self.Tokens)
 !? assert(~errorcode())
 
@@ -1248,57 +1706,81 @@ GetNextToken routine
 
 ! self.TraceIt('entering GetNextToken at position ' & pos & ' ' & self.DescribeChar(St.sub(pos)) & ' Continuation='&inContinuation)
   tok.free()
-  if ~state then strBefore.free().                                     ! we do NOT free if in OMIT
+  tailTok = 0
+  if ~state then strBefore.free().                                         ! we do NOT free if in OMIT
   inComment = false
   inQuotes = false
 !  startPos = pos
 
-  loop pos = pos to st._DataEnd                                        ! skip of initial spaces and tabs
+  loop pos = pos to st._DataEnd                                            ! skip of initial spaces and tabs
     case val(st.valueptr[pos])
-    of 32  orof 9                                                      ! space or tab
-      strBefore.append(st.valueptr[pos])
-    of 124                                                             ! '|'
+    of 32 orof 9                                                           ! space or tab
+      gnE = pos                                                            ! the whole run of them, in one piece
+      loop while gnE < st._DataEnd and (st.valuePtr[gnE + 1] = ' ' or st.valuePtr[gnE + 1] = '<9>')
+        gnE += 1
+      end
+      strBefore.append(st.valuePtr[pos : gnE])
+      pos = gnE
+      picNum = 0                                                           ! a blank ends a picture
+    of 124                                                                 ! '|'
       strBefore.append(st.valueptr[pos])
       inContinuation = true
     else
       if ~inContinuation then break.
       ! in continuation so just treat as comment until new line
-      if st.valuePtr[pos] = '<10>'                                     ! EOL - end of line
-        strBefore.append('<13,10>')                                    ! with continuation we store CRLF as part of the "before token" string
+      if st.valuePtr[pos] = '<10>'                                         ! EOL - end of line
+        strBefore.append('<13,10>')                                        ! with continuation we store CRLF as part of the "before token" string
         inContinuation = false
-        inPicture      = 0                                             ! the other place a newline is consumed - a picture dies at one either way
+        inPicture      = 0                                                 ! the other place a newline is consumed - a picture dies at one either way
         picEsc         = 0
+        picNum         = 0
         if termStk.records() then do TermCont.
+        if ~state then do DirCont.                                         ! the row under a directive
       else
         strBefore.append(st.valueptr[pos])
       end
     end
   end
 
+  if tailAt and pos >= tailAt and pos <= tailEnd                           ! text the compiler leaves out: one token
+    tok.setValue(st.slice(pos, tailEnd))
+    pos       = tailEnd + 1
+    tailTok   = 1
+    inPicture = 0
+    picEsc    = 0
+    picNum    = 0
+    exit
+  end
+
   loop pos = pos to st._DataEnd
+    if tailAt and pos = tailAt and tok._DataEnd then break.                ! the code ends hard against it
 !?   self.TraceIt('at pos ' & pos & ' ' & self.DescribeChar(st.valuePtr[pos]) )
-    if st.valuePtr[pos] = '<10>'                                       ! EOL - end of line
-      inPicture = 0                                                    ! a picture never spans a physical line, so an unclosed one dies here
+    if st.valuePtr[pos] = '<10>'                                           ! EOL - end of line
+      inPicture = 0                                                        ! a picture never spans a physical line, so an unclosed one dies here
       picEsc    = 0
+      picNum    = 0
       if ~tok._DataEnd
         tok.setvalue('<10>')
         pos += 1
       end
       break
+    elsif inPicture                                                        ! a picture is one word: every character up to its
+      tok.append(st.valuePtr[pos])                                         !   closing letter is part of it - a blank, a comma, a
+      do PictureTrack                                                      !   bracket or a dot as much as a digit mark
     elsif inComment
       strBefore.append(st.valueptr[pos])
     elsif inquotes
-      if st.valuePtr[pos] = ''''                                       ! endquote
+      if st.valuePtr[pos] = ''''                                           ! endquote
         inquotes = false
       end
       tok.append(St.valuePtr[pos])
-      if ~inquotes                                                     ! a closing quote that is not doubled ENDS the
-        if pos = st._DataEnd or st.valuePtr[pos+1] <> ''''             !   literal: a word written straight after it,
-          pos += 1                                                     !   as in 'y'or, is a token of its own
+      if ~inquotes                                                         ! a closing quote that is not doubled ENDS the
+        if pos = st._DataEnd or st.valuePtr[pos+1] <> ''''                 !   literal: a word written straight after it,
+          pos += 1                                                         !   as in 'y'or, is a token of its own
           break
         end
       end
-    elsif st.valuePtr[pos] = '|' and ~inPicture                        ! continuation ('|' inside @K is the documented "stop here" indicator)
+    elsif st.valuePtr[pos] = '|' and ~inPicture                            ! continuation ('|' inside @K is the documented "stop here" indicator)
       if ~tok._DataEnd
         tok.setvalue('|')
         pos += 1
@@ -1307,12 +1789,24 @@ GetNextToken routine
       break
     elsif st.valuePtr[pos] = '!' and ~inPicture
       if tok._DataEnd
-        break                                                          ! end of token
+        break                                                              ! end of token
       else
         inComment = true
         strBefore.append(st.valueptr[pos])
+        if pos < st._DataEnd                                               ! the rest of the comment, up to its line feed, in one piece
+          gnE = st.findByte(10, pos + 1)                                   ! <line feed>
+          if ~gnE then gnE = st._DataEnd + 1.
+          if gnE > pos + 1
+            strBefore.append(st.valuePtr[pos + 1 : gnE - 1])
+            pos = gnE - 1
+          end
+        end
       end
-    elsif st.valuePtr[pos] = '''' and ~inPicture                       ! startquote (a quote inside @P is an edit char - LRM p157's own example)
+    elsif st.valuePtr[pos] = '''' and ~inPicture                           ! startquote (a quote inside @P is an edit char - LRM p157's own example)
+      if tok._DataEnd and tok.valuePtr[1] <> '''' then break.              ! a word written hard against it, OF'A', ends there,
+      if ~strBefore._DataEnd and pos > 1                                   !   and the literal stands apart from it
+        if instring(upper(st.valuePtr[pos - 1]), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_:', 1, 1) then strBefore.setValue(' ').
+      end
       inquotes = true
       tok.append(st.valuePtr[pos])
     elsif self.SeparatorA[val(st.valuePtr[pos])+1]
@@ -1322,11 +1816,12 @@ GetNextToken routine
              choose(~omitted(pFilename),' in ' & clip(pFilename),'')                               & |             ! below recovers by skipping the char, so this is
              '<13,10,13,10>character is [' & st.valuePtr[pos] &'] in:<13,10,13,10>' & self.GetCurrentLine(st,pos)) ! only a debug assertion.
         end
-        cycle                                                          ! skip initial whitespace - should NOT happen as skipped ws at top
+        cycle                                                              ! skip initial whitespace - should NOT happen as skipped ws at top
       else
         break
       end
     elsif self.Delimiter[val(st.valuePtr[pos])+1]
+      if st.valuePtr[pos] = ',' or st.valuePtr[pos] = ')' then picNum = 0. ! the picture's argument is over
       if ~tok._DataEnd
         tok.append(st.valuePtr[pos])
         pos += 1
@@ -1335,22 +1830,27 @@ GetNextToken routine
         ! reaches the two-character merge below, and without this those two are two tokens.
         if st.valuePtr[pos-1] = '=' and pos <= st._DataEnd
           case val(st.valuePtr[pos])
-          of 60 orof 62                                                ! '<<' orof '>'
+          of 60 orof 62                                                    ! '<<' orof '>'
             tok.append(st.valuePtr[pos])
             pos += 1
           end
         end
       end
       break
+    elsif st.valuePtr[pos] = '~' and (tok._DataEnd >= 2 and tok.valuePtr[1] = '@' and upper(tok.valuePtr[2]) = 'N' or ~tok._DataEnd and picNum)
+      tok.append('~')                                                      ! @N~Rs. ~10.2: the text between tildes is the picture's,
+      inPicture = 1                                                        !   a blank or a dot in it as much as a letter, read to
+      picClose  = '~'                                                      !   the closing tilde as a delimited picture is
+      picEsc    = 0
     elsif self.Operator[val(st.valuePtr[pos])+1]
       if ~tok._DataEnd
         tok.append(st.valuePtr[pos])
         pos += 1
         if pos <= st._DataEnd
-          if st.valuePtr[pos] = '='                                 or |       ! two-char operators: '+=' '~=' '<<=' '>=' ...
-             (st.valuePtr[pos-1] = '<<' and st.valuePtr[pos] = '>') or |       ! '<<>'
-             (st.valuePtr[pos-1] = '~'                             and |       ! '~<' and '~>' are documented
-              (st.valuePtr[pos] = '<<' or st.valuePtr[pos] = '>'))     !   spellings of "not less" / "not greater"
+          if st.valuePtr[pos] = '='                                 or     |       ! two-char operators: '+=' '~=' '<<=' '>=' ...
+             (st.valuePtr[pos-1] = '<<' and st.valuePtr[pos] = '>') or     |       ! '<<>'
+             (st.valuePtr[pos-1] = '~'                              and    |       ! '~<' and '~>' are documented
+              (st.valuePtr[pos] = '<<' or st.valuePtr[pos] = '>'))         !   spellings of "not less" / "not greater"
             tok.append(st.valuePtr[pos])
             pos += 1
           end
@@ -1360,6 +1860,7 @@ GetNextToken routine
     else
       tok.append(st.valuePtr[pos])
       do PictureTrack
+      if tok._DataEnd = 2 and tok.valuePtr[1] = '@' and upper(tok.valuePtr[2]) = 'N' then picNum = 1.
     end
   end
 ! self.TraceIt('leaving GetNextToken at position ' & pos & ' with tok = ' & tok.GetValue())
@@ -1369,13 +1870,16 @@ GetNextToken routine
 !      lexer's mode. @P: "Any character other than < or # is considered an edit character",
 !      and its own example list at p157 includes  @P<#' <#"P  - a single quote. @K lists '|'
 !      in its syntax line as the "stop here" indicator, and '\' as an escape. So while a
-!      picture is open those three are CONTENT, and the branches above stand down.
+!      picture is open every character is CONTENT, and the token runs on to the closing letter:
+!      a comma, a bracket or a dot inside a picture is never a token of its own.
 !      Only the delimited forms (@P..P, @K..K) are tracked, because only they have a defined
-!      end - and only they can legally contain whitespace, so only they need to survive past
-!      the token boundaries the delimiter/operator rules impose. The delimiters are CASE
+!      end - and only they can legally contain whitespace, so only they are read through the
+!      blanks, delimiters and operators that end any other token. The delimiters are CASE
 !      SENSITIVE, which is what lets `@p<#:##PMp` carry an upper-case P as an edit character;
 !      picClose keeps the opener's own case for exactly that.
 !      State is per LINE (cleared at EOL above), so a malformed picture cannot leak.
+!      A number picture's text between tildes (@N~Rs. ~10.2) is read the same way, from the first
+!      tilde to the second, and the number after it goes on in the same token.
 !      (dataless routine -> no CODE statement)
 PictureTrack routine
   if ~inPicture
@@ -1391,6 +1895,40 @@ PictureTrack routine
   elsif st.valuePtr[pos] = picClose
     inPicture = 0
   end
+
+! ---- sets brkName: the colon at x, inside a subscript, is part of a NAME - `s[Loc:Pos : n]`,
+!      `Tbl[Ix:Hi]` - and not the colon of a slice. A name has no blank on either side of its
+!      colon and a name on both: the token in front begins with a letter or an underscore, and
+!      so does the token after the colon, or after a run of colons (`BRW1::Row`). A number in
+!      front (`s[1:n]`), a closing bracket (`s[len(a):n]`), a number after (`s[n:5]`) or a blank
+!      on either side (`s[a : b]`) leaves the colon of a slice. The queue is put back on x. ----
+BracketColon routine
+  data
+bcZ  long,auto
+  code
+  get(newQ, records(newQ))                                             ! the token in front, as the pass has written it
+  if errorcode() or newQ.tok &= NULL then exit.
+  case val(newQ.tok[1])
+  of 65 to 90 orof 97 to 122 orof 95                                   ! 'A' to 'Z' orof 'a' to 'z' orof '_'
+  else
+    exit
+  end
+  bcZ = x + 1
+  loop
+    get(self.tokens, bcZ)
+    if errorcode() or self.tokens.tok &= NULL then break.
+    if not self.tokens.strBefore &= NULL then break.
+    if size(self.tokens.tok) = 1 and self.tokens.tok = ':'
+      bcZ += 1
+      cycle
+    end
+    case val(self.tokens.tok[1])
+    of 65 to 90 orof 97 to 122 orof 95          ! 'A' to 'Z' orof 'a' to 'z' orof '_'
+      brkName = 1
+    end
+    break
+  end
+  get(self.tokens, x)
 
 ! ------------------------------------------------------------------------------------
 VitTokenize.FindFirstTokOnLine Procedure(LONG pLineNumber) !,LONG,virtual ! returns tokNumber
@@ -1434,8 +1972,10 @@ x      long,auto
 ln     long(1)                       ! line number
 prevLn long
 slnX   long,auto                     !
+slnP   byte,auto                     ! this token changed: write it back
 slnT0  long,auto                     ! --timing
   code
+  self.nEdit += 1
   slnT0 = clock()
   if self.mapOn then self.MapFold().                          ! compose the preview line map BEFORE the restamp erases the old coordinates
   free(self.noteQ)                                            ! a rule has finished firing: its notes are placed, so the registry that ordered them is done
@@ -1449,19 +1989,31 @@ slnT0  long,auto                     ! --timing
         if self.Tokens.strBefore[slnX] = '<10>' then ln += 1.
       end
     end
-    self.Tokens.lineNo = ln
+    slnP = 0                                                  ! most tokens stand where they stood: only a changed one is written back
+    if self.Tokens.lineNo <> ln
+      self.Tokens.lineNo = ln
+      slnP = 1
+    end
     if ln <> prevLn
       prevLn = ln
-      self.tokens.firstOnLine = true
+      if self.tokens.firstOnLine <> true
+        self.tokens.firstOnLine = true
+        slnP = 1
+      end
       ! a reserved word in column 1 is an identifier - a label. BufColOne sees column 1 through a folded OMIT block.
-      if self.Tokens.type = vt:reservedWord and self.BufColOne() then self.TokenType().
-    else
+      if self.Tokens.type = vt:reservedWord and self.BufColOne()
+        self.TokenType()
+        slnP = 1
+      end
+    elsif self.tokens.firstOnLine <> false
       self.tokens.firstOnLine = false
+      slnP = 1
     end
-    put(self.Tokens)
+    if slnP then put(self.Tokens).
     if size(self.tokens.tok) = 1 and self.tokens.tok = '<10>' then ln += 1.
+    if size(self.tokens.tok) > 1 then ln += self.TokInnerLFs().             ! several lines written as one token: the lines after it are where the text puts them
   end
-  slnX = clock() - slnT0                                      ! --timing, across midnight
+  slnX = clock() - slnT0                                                    ! --timing, across midnight
   if slnX < 0 then slnX += 8640000.
   self.nLineNums += 1 ; self.tLineNums += slnX
 
@@ -1475,11 +2027,12 @@ slnT0  long,auto                     ! --timing
 ! lineMap2[newLine] = lineMap[oldLine] is the composition. MapFold MUST therefore run
 ! BEFORE anything restamps lineNo: SetLineNumbers calls it first when mapOn is armed,
 ! and VitEngine.RejoinReparse calls it before the re-lex frees the tokens. Tokens
-! inserted by rewrites can carry zero/stale lineNo - the monotone clamp heals them
-! (line order is never reordered by rules). Lines that own no token (comment/blank
+! inserted by rewrites can carry zero/stale lineNo - the monotone clamp heals them. A line
+! MOVED up over others (MoveLinesAbove) is the one reordering: a line whose every token keeps
+! one old line that no new line took is mapped to that line. Lines that own no token (comment/blank
 ! lines riding in a strBefore) distribute backwards from their carrier token. Armed
-! ONLY by the preview (VitEngine.TransformText); TransformFile/CLI never calls
-! MapInit, so batch runs skip all of this at a single IF per renumber.
+! for every file: VitEngine.TransformFile arms it so the report names lines of the file
+! as given, and TransformText does the same for the preview's Changes list.
 ! ------------------------------------------------------------------------------------
 VitTokenize.MapInit Procedure
 x     long,auto
@@ -1488,7 +2041,7 @@ ln    long(1)
   code
   self.mapOn = 0
   free(self.lineMap)
-  loop x = 1 to records(self.tokens) ! line count by the SetLineNumbers rule
+  loop x = 1 to records(self.tokens)                                        ! line count by the SetLineNumbers rule
     get(self.tokens,x)
     if errorcode() then break.
     if not self.Tokens.strBefore &= NULL
@@ -1497,9 +2050,11 @@ ln    long(1)
       end
     end
     if size(self.tokens.tok) = 1 and self.tokens.tok = '<10>' then ln += 1.
+    if size(self.tokens.tok) > 1 then ln += self.TokInnerLFs().             ! as SetLineNumbers counts
   end
-  loop x = 1 to ln                   ! identity: line x came from source line x
+  loop x = 1 to ln                                                          ! identity: line x came from source line x
     self.lineMap.srcLn = x
+    self.lineMap.isNew = 0
     add(self.lineMap)
   end
   self.mapOn = 1
@@ -1509,15 +2064,27 @@ VitTokenize.MapFold Procedure
 x       long,auto
 slnX    long,auto
 slnX2   long,auto
-ln      long(1)   ! new-structure line of the token in hand
-mapped  long      ! last new line already given a map entry
-lastOld long(1)   ! monotone floor for old lineNo readings
+ln      long(1)       ! new-structure line of the token in hand
+mapped  long          ! last new line already given a map entry
+lastOld long(1)       ! monotone floor for old lineNo readings
 oldLn   long,auto
 j       long,auto
 oj      long,auto
 nOld    long,auto
-lk      long,auto ! survivor lookahead cursor
-brk     long,auto ! lookahead hit the next line's strBefore LF
+lk      long,auto     ! survivor lookahead cursor
+brk     long,auto     ! lookahead hit the next line's strBefore LF
+nIn     long,auto     ! the line feeds inside the token's own text
+hdLn    long,auto     ! the old line of the head of a line below the floor
+same    byte,auto     !   every token of the line carries it
+flo     long,auto     ! the floor the lines of this token are held to
+swp     &TokLineMapQType
+lo      long,auto     ! the lowest old line this token's lines took
+newLn   byte          ! the token's line was put in by a change: its old line is only the one above it
+sq      long,auto
+SkQ     QUEUE,PRE(sk) ! the old lines no new line took, a run a row: where a line was moved from, or deleted
+a         LONG
+b         LONG
+        END
   code
   if ~self.mapOn then return.
   nOld = records(self.lineMap)
@@ -1531,42 +2098,83 @@ brk     long,auto ! lookahead hit the next line's strBefore LF
         if self.Tokens.strBefore[slnX] = '<10>' then ln += 1.
       end
     end
-    if ln > mapped                                                              ! first token to land on new line ln
+    if ln > mapped                                                                ! first token to land on new line ln
       oldLn = self.Tokens.lineNo
-      if oldLn < lastOld                                                        ! zero/stale line HEAD. InsertString clears lineNo, so a rule
-        oldLn = 0                                                               ! whose match STARTS the line (`if s = '' ==> if ~s`) leaves
-        lk = x                                                                  ! head tokens with lineNo 0 at fold time, which map the line to its
-        loop                                                                    ! PREDECESSOR (the preview shows the wrong line). The unreplaced
-          get(self.tokens, lk)                                                  ! tail / EOL token still carries the TRUE old line - find a SURVIVOR
-          if errorcode() then break.                                            ! on the SAME new line before falling back to the carry.
+      flo = lastOld
+      newLn = 0
+      if oldLn < lastOld                                                          ! zero/stale line HEAD. InsertString clears lineNo, so a rule
+        hdLn = oldLn
+        same = 1
+        oldLn = 0                                                                 ! whose match STARTS the line (`if s = '' ==> if ~s`) leaves
+        lk = x                                                                    ! head tokens with lineNo 0 at fold time, which map the line to its
+        loop                                                                      ! PREDECESSOR (the preview shows the wrong line). The unreplaced
+          get(self.tokens, lk)                                                    ! tail / EOL token still carries the TRUE old line - find a SURVIVOR
+          if errorcode() then break.                                              ! on the SAME new line before falling back to the carry.
           if lk > x and not self.Tokens.strBefore &= NULL
-            brk = 0                                                             ! a later token whose strBefore holds an LF starts the NEXT line
+            brk = 0                                                               ! a later token whose strBefore holds an LF starts the NEXT line
             loop slnX2 = 1 to size(self.Tokens.strBefore)
               if self.Tokens.strBefore[slnX2] = '<10>' then brk = 1 ; break.
             end
             if brk then break.
           end
           if self.Tokens.lineNo >= lastOld
-            oldLn = self.Tokens.lineNo                                          ! survivor found (the EOL token always survives an in-line rewrite)
+            oldLn = self.Tokens.lineNo                                            ! survivor found (the EOL token always survives an in-line rewrite)
             break
           end
-          if size(self.tokens.tok) = 1 and self.tokens.tok = '<10>' then break. ! line closed - no survivor
+          if self.Tokens.lineNo <> hdLn then same = 0.
+          if size(self.tokens.tok) = 1 and self.tokens.tok = '<10>' then break.   ! line closed - no survivor
           lk += 1
         end
-        if ~oldLn then oldLn = lastOld.                                         ! fully-inserted line (multi-line replacement): carry
-        get(self.tokens, x)                                                     ! restore the walk's queue buffer
+        if ~oldLn and same and hdLn > 0                                           ! A MOVED LINE: every token keeps the one old line it came from,
+          loop sq = 1 to records(SkQ)                                             !   above the floor, and that line is one no new line took - a
+            get(SkQ, sq)                                                          !   line moved up stepped over it (HoistNeutralTest)
+            if hdLn >= sk:a and hdLn <= sk:b then oldLn = hdLn ; flo = 1 ; break.
+          end
+        end
+        if ~oldLn                                                                 ! fully-inserted line (multi-line replacement): carry
+          oldLn = lastOld
+          newLn = 1
+          if self.roOn and lastOld < nOld and ~self.RoEmbedLine(lastOld)          ! --generated: a line added at the top of an embed is the
+            if self.RoEmbedLine(lastOld + 1) then oldLn = lastOld + 1.            !   embed's, not the generated line's above it
+          end
+        end
+        get(self.tokens, x)                                                       ! restore the walk's queue buffer
       end
       if oldLn > nOld then oldLn = nOld.
-      loop j = mapped + 1 to ln                                                 ! entries for this token's line + any strBefore interior lines
-        oj = oldLn - (ln - j)                                                   ! interior (comment/blank) lines sit just above their carrier
-        if oj < lastOld then oj = lastOld.
+      loop j = mapped + 1 to ln                                                   ! entries for this token's line + any strBefore interior lines
+        oj = oldLn - (ln - j)                                                     ! interior (comment/blank) lines sit just above their carrier
+        if oj < flo then oj = flo.
         get(self.lineMap, oj)
         if errorcode() then break.
         self.lineMap2.srcLn = self.lineMap.srcLn
+        self.lineMap2.isNew = choose(self.lineMap.isNew or newLn or j < ln)       ! a line in front of the token was put there by a change
         add(self.lineMap2)
       end
+      if oldLn >= lastOld                                                         ! the old lines stepped over, past those this token's lines took
+        lo = oldLn - (ln - mapped - 1)
+        if lo < lastOld then lo = lastOld.
+        if lo - 1 > lastOld
+          sk:a = lastOld + 1
+          sk:b = lo - 1
+          add(SkQ)
+        end
+        lastOld = oldLn
+      end
       mapped  = ln
-      lastOld = oldLn
+    end
+    if size(self.tokens.tok) > 1                                                ! several lines written as ONE token (QueueScanGet, CountOnce,
+      nIn = self.TokInnerLFs()                                                  !   InlineSingleUse): each line inside it gets a row of the map, the
+      if nIn                                                                    !   origin of the line the token begins on - so the map keeps one row
+        loop j = ln + 1 to ln + nIn                                             !   for every line the next re-lex will make
+          get(self.lineMap, lastOld)
+          if errorcode() then break.
+          self.lineMap2.srcLn = self.lineMap.srcLn
+          self.lineMap2.isNew = choose(self.lineMap.isNew or newLn)
+          add(self.lineMap2)
+        end
+        ln += nIn
+        mapped = ln
+      end
     end
     if size(self.tokens.tok) = 1 and self.tokens.tok = '<10>' then ln += 1.
   end
@@ -1574,14 +2182,12 @@ brk     long,auto ! lookahead hit the next line's strBefore LF
     get(self.lineMap, nOld)
     if errorcode() then break.
     self.lineMap2.srcLn = self.lineMap.srcLn
+    self.lineMap2.isNew = self.lineMap.isNew
     add(self.lineMap2)
   end
-  free(self.lineMap)                                                            ! lineMap <- lineMap2
-  loop j = 1 to records(self.lineMap2)
-    get(self.lineMap2, j)
-    self.lineMap.srcLn = self.lineMap2.srcLn
-    add(self.lineMap)
-  end
+  swp &= self.lineMap                                                           ! lineMap <- lineMap2: the two change places
+  self.lineMap &= self.lineMap2
+  self.lineMap2 &= swp
   free(self.lineMap2)
 
 ! ------------------------------------------------------------------------------------
@@ -1593,12 +2199,810 @@ brk     long,auto ! lookahead hit the next line's strBefore LF
 ! range. Used by the engine's LOG emission so the preview's change log carries SOURCE
 ! line numbers - the Changes list then needs no after-the-fact remapping at all.
 ! ------------------------------------------------------------------------------------
+! ------------------------------------------------------------------------------------
+! The line feeds inside the text of the token in the buffer. A token's text holds none as the
+! tokenizer makes it - a line ends with its own line-end token - but a built-in may write several
+! lines as one token, which the next re-lex splits. Every line counter (SetLineNumbers, MapInit,
+! MapFold, GenIntact) counts them too, so the line numbers and the line map agree with the text
+! line for line until then. 0 for a line-end token.
+! ------------------------------------------------------------------------------------
+VitTokenize.TokInnerLFs Procedure()
+z    long,auto
+n    long
+  code
+  if self.tokens.tok &= NULL then return 0.
+  if size(self.tokens.tok) < 2 then return 0.
+  if ~instring('<10>', self.tokens.tok, 1, 1) then return 0.
+  loop z = 1 to size(self.tokens.tok)
+    if self.tokens.tok[z] = '<10>' then n += 1.
+  end
+  return n
+
 VitTokenize.MapLine Procedure(LONG pLn)
   code
   if ~self.mapOn or pLn < 1 or pLn > records(self.lineMap) then return pLn.
   get(self.lineMap, pLn)
   if errorcode() then return pLn.
   return self.lineMap.srcLn
+
+! ------------------------------------------------------------------------------------
+! GENERATED LINES ARE READ-ONLY (--generated). A .clw the IDE generated holds the code a
+! person wrote in embeds among the code the templates wrote, and only the first may be
+! changed: a change to the second is lost the next time the app is generated. So each line
+! of the file AS READ has an owner - 0 generated, k > 0 an editable region (one embed block,
+! one declaration of the Data pad, one control), -1 a line inside a marked embed point that
+! no region has been given yet, which is read-only too. The table is indexed by ORIGINAL
+! line and never changes once filled; a current line reaches it through MapLine, which
+! every restamp and every re-parse keeps up to date.
+!
+! The map is a guide, not a proof: MapLine gives an inserted line the origin of the line
+! above it (of the line below it, at the top of an embed), and places comment lines riding in front of a token by their distance from it.
+! So each guard asks BEFORE it changes anything, and GenIntact, which compares the text
+! itself with the original, is the proof.
+!
+!   RoInit       every line generated, from the stream as just parsed; roOn set
+!   RoSetOwner   a range of original lines gets an owner
+!   RoAddRegion  a new region over a range of original lines
+!   RoLine       is the current line read-only?
+!   Editable     may the lines that tokens a to b stand on change? The lines are read from
+!                the tokens' stamps, which are those of the last restamp: a token that has
+!                no stamp yet (written since) is passed over, and a range with no stamped
+!                token at all is asked as an insert in front of its first token.
+!   InsertOk     may a new line go in front of the line of token t? Yes when the line above
+!                it or the line itself is editable: a line at the top or the bottom of a
+!                region is the region's, and a line between two generated lines is refused.
+! ------------------------------------------------------------------------------------
+VitTokenize.RoInit Procedure
+x    long,auto
+p    long,auto
+  code
+  self.RoOff()
+  self.JoinToks(self.roText)
+  p = 1
+  loop x = 1 to self.roText._DataEnd
+    if self.roText.valuePtr[x] <> '<10>' then cycle.
+    clear(self.roLines)
+    self.roLines.bPos = p
+    self.roLines.bLen = x - p
+    if x > p
+      if self.roText.valuePtr[x - 1] = '<13>' then self.roLines.bLen -= 1.
+    end
+    add(self.roLines)
+    p = x + 1
+  end
+  clear(self.roLines)                                  ! the line after the last line feed: empty when the text ends in one,
+  self.roLines.bPos = p                                !   as the line count of SetLineNumbers has it
+  self.roLines.bLen = self.roText._DataEnd - p + 1
+  add(self.roLines)
+  self.roOn = 1
+  return records(self.roLines)
+
+VitTokenize.RoOff Procedure
+  code
+  self.roOn = 0
+  self.roHit = 0
+  free(self.roLines)
+  free(self.roRegs)
+  self.roText.free()
+  self.roFitOn = 0
+  free(self.roFit)
+  self.roFitTxt.free()
+  free(self.roFitOrgs)
+  self.roDoubt = 0
+  self.roItemOk = 0
+
+VitTokenize.RoSetOwner Procedure(LONG pFirst, LONG pLast, LONG pOwn)
+x    long,auto
+  code
+  if pFirst < 1 or pLast < pFirst or pLast > records(self.roLines) then return 0.
+  loop x = pFirst to pLast
+    get(self.roLines, x)
+    if errorcode() then return 0.
+    self.roLines.own = pOwn
+    put(self.roLines)
+  end
+  return 1
+
+VitTokenize.RoAddRegion Procedure(BYTE pKind, LONG pIndent, LONG pFirst, LONG pLast)
+k    long,auto
+  code
+  if pFirst < 1 or pLast < pFirst or pLast > records(self.roLines) then return 0.
+  clear(self.roRegs)
+  self.roRegs.rKind   = pKind
+  self.roRegs.rInd    = pIndent
+  self.roRegs.firstLn = pFirst
+  self.roRegs.lastLn  = pLast
+  add(self.roRegs)
+  k = records(self.roRegs)
+  self.RoSetOwner(pFirst, pLast, k)
+  return k
+
+VitTokenize.RoOwner Procedure(LONG pSrcLn)
+  code
+  if pSrcLn < 1 or pSrcLn > records(self.roLines) then return 0.
+  get(self.roLines, pSrcLn)
+  if errorcode() then return 0.
+  return self.roLines.own
+
+VitTokenize.RoTextOf Procedure(LONG pSrcLn)
+n    long,auto
+  code
+  if pSrcLn < 1 or pSrcLn > records(self.roLines) then return 'past the end of the file'.
+  get(self.roLines, pSrcLn)
+  if errorcode() or self.roLines.bLen < 1 then return 'a blank line'.
+  n = self.roLines.bLen
+  if n > 80 then n = 80. ! enough to know the line by
+  return self.roText.valuePtr[self.roLines.bPos : self.roLines.bPos + n - 1]
+
+VitTokenize.RoLine Procedure(LONG pCurLn)
+  code
+  if ~self.roOn then return 0.
+  if self.RoOwner(self.MapLine(pCurLn)) > 0 then return 0.
+  return 1
+
+VitTokenize.RoEmbedLine Procedure(LONG pCurLn)
+k    long,auto
+  code
+  if ~self.roOn then return 1.
+  k = self.RoOwner(self.MapLine(pCurLn))
+  if k < 1 then return 0.
+  get(self.roRegs, k)
+  if errorcode() then return 0.
+  return choose(self.roRegs.rKind = vt:regEmbed)
+
+! --txa=: a line of a declaration of the Data pad or of a control. The generator writes these
+! lines from the .txa, so only what the .txa can take back may change on them: a local's size,
+! a control's picture. Editable answers 0 for them unless roItemOk is set - by the one fix that
+! changes a picture, only while it asks.
+VitTokenize.RoItemLine Procedure(LONG pCurLn)
+k    long,auto
+  code
+  if ~self.roOn then return 0.
+  k = self.RoOwner(self.MapLine(pCurLn))
+  if k < 1 then return 0.
+  get(self.roRegs, k)
+  if errorcode() then return 0.
+  return choose(self.roRegs.rKind <> vt:regEmbed)
+
+VitTokenize.RoLineOfTok Procedure(LONG pTok)
+k    long,auto
+  code
+  loop k = pTok to 1 by -1
+    get(self.tokens, k)
+    if errorcode() then cycle.
+    if self.tokens.lineNo > 0 then return self.tokens.lineNo.
+  end
+  return 0
+
+VitTokenize.RoRegOf Procedure(LONG pTok)
+ln   long,auto
+svP  long,auto
+  code
+  if ~self.roOn then return 0.
+  svP = pointer(self.tokens)
+  ln = self.RoLineOfTok(pTok)
+  if svP then get(self.tokens, svP).
+  if ~ln then return 0.
+  return self.RoOwner(self.MapLine(ln))
+
+VitTokenize.RoTokRO Procedure(LONG pTok)
+ln   long,auto
+  code
+  if ~self.roOn then return 0.
+  ln = self.RoLineOfTok(pTok)
+  if ~ln then return 1.
+  if self.RoLine(ln) then return 1.
+  return choose(~self.roItemOk and self.RoItemLine(ln)) ! --txa=: a declaration or a control is read-only to a rename too
+
+VitTokenize.RoTriviaRO Procedure(LONG pTok)
+ln   long,auto
+n    long
+z    long,auto
+svP  long,auto
+rv   byte
+  code
+  if ~self.roOn then return 0.
+  svP = pointer(self.tokens)
+  get(self.tokens, pTok)
+  if errorcode()
+    rv = 1
+  else
+    ln = self.tokens.lineNo
+    if ln < 1
+      rv = 1  ! no stamp: not known, so not touched
+    else
+      if not self.tokens.strBefore &= NULL
+        loop z = 1 to size(self.tokens.strBefore)
+          if self.tokens.strBefore[z] = '<10>' then n += 1.
+        end
+      end
+      loop z = ln - n to ln
+        if z < 1 then cycle.
+        if self.RoLine(z) then rv = 1 ; break.
+      end
+    end
+  end
+  if svP then get(self.tokens, svP).
+  return rv
+
+VitTokenize.Editable Procedure(LONG pFirstTok, LONG pLastTok)
+k    long,auto
+lo   long
+hi   long
+svP  long,auto
+  code
+  if ~self.roOn then return 1.
+  svP = pointer(self.tokens)
+  loop k = pFirstTok to pLastTok
+    get(self.tokens, k)
+    if errorcode() then break.
+    if self.tokens.lineNo < 1 then cycle.
+    if ~lo or self.tokens.lineNo < lo then lo = self.tokens.lineNo.
+    if self.tokens.lineNo > hi then hi = self.tokens.lineNo.
+  end
+  if svP then get(self.tokens, svP).
+  if ~lo then return self.InsertOk(pFirstTok).
+  loop k = lo to hi
+    if self.RoLine(k) then return 0.
+    if ~self.roItemOk and self.RoItemLine(k) then return 0. ! --txa=: a declaration or a control - only the picture fix may change it
+  end
+  return 1
+
+VitTokenize.InsertOk Procedure(LONG pTok)
+ln   long,auto
+svP  long,auto
+  code
+  if ~self.roOn then return 1.
+  svP = pointer(self.tokens)
+  if pTok > records(self.tokens)                ! after the last token: the gap below the last line
+    ln = self.RoLineOfTok(records(self.tokens))
+    if svP then get(self.tokens, svP).
+    return self.RoEmbedLine(ln)
+  end
+  ln = self.RoLineOfTok(pTok)
+  if svP then get(self.tokens, svP).
+  if ~ln then return 0.
+  if self.RoEmbedLine(ln) then return 1.        ! a line of an embed - a declaration or a control of the
+  if ln > 1                                     !   .txa takes no new line, only a change to its own
+    if self.RoEmbedLine(ln - 1) then return 1.
+  end
+  return 0
+
+! ------------------------------------------------------------------------------------
+! THE PROOF THAT NO GENERATED LINE WAS CHANGED. The original's generated lines (owner 0 or
+! -1), taken as the runs that have no editable line between them, must stand in the current
+! text in the same order, each run whole and byte for byte. What lies between run j and run
+! j + 1 is the text of the regions between them in the original, and it must keep to what
+! those regions allow: no lines where the original had none, as many lines as it had when a
+! region there is a declaration or a control, and on every line that is not blank the indent
+! the generator added to the regions there, or the write-back cannot take it off again. A debug
+! line is the one exception: its '?' stands in column 1, and the write-back takes nothing off it.
+!
+! Each run is placed where the line map puts it, never where its text first occurs: a line of
+! an embed may read exactly like the generated line after it, and a fit found by the text
+! alone would give the embed's lines to the wrong block, or take a generated line that is gone
+! for one that is there. A current line whose first token came from an original line of the
+! run says where the run begins, and the run must stand there, byte for byte. A run with no
+! such line (comment and blank lines only, or a run whose lines were all taken out) must
+! stand between the last current line that came from before it and the first that came from
+! after it; when its text fits there in more than one place, the line map's two counts - from
+! the line above and from the line below - must agree on one of them. A run that begins the
+! original must begin the text, one that ends it must end it, and one after a declaration or
+! a control stands as many lines after the run before as it did.
+! 1 = intact. 0 = not, and pWhy names the first original line that could not be placed;
+! roDoubt = 1 when that is because its place cannot be told for sure.
+! ------------------------------------------------------------------------------------
+VitTokenize.GenIntact Procedure(StringTheory pWhy)
+cur    StringTheory
+curQ   QUEUE        ! the lines of the current text
+cPos     long
+cLen     long
+cOrg     long       !   the original line its first token came from, by the line map; 0 not known
+cNew     byte       !   1 = the map has only the line above it: a change put this one in
+       END
+x      long,auto
+p      long,auto
+c      long         ! the first current line not placed yet
+o      long,auto    ! the original line in hand
+nO     long,auto
+nC     long,auto
+gS     long,auto    ! the region lines of the original before the run: from gS, gapO of them
+gapO   long,auto
+minInd long,auto    ! the least indent of the regions there, -1 none
+fixGap byte,auto    ! a declaration or a control is there: no line may be added or taken out
+rS     long,auto    ! the run: original lines rS to rE
+rE     long,auto
+rLen   long,auto
+atQ    long,auto    ! where it was placed in the current text, 0 = nowhere
+q      long,auto
+ok     byte,auto
+gB     long,auto    ! GapCheck: the first byte of a line that is not a blank
+n      long,auto
+y      long,auto
+ln     long,auto    ! the token walk: the current line in hand, and the last one given its origin
+hd     long
+prevE  long         ! the last original line of the run placed before, 0 none
+aQ     long,auto    ! Anchor: where the line map puts the run, 0 nowhere
+aTwo   byte,auto    !   it puts it in two places that both fit
+sawRun byte,auto    !   a current line came from a line of the run
+lo     long,auto    !   a run with no such line: the first and last current line it may stand on
+hi     long,auto
+tN     long,auto    !   the last current line known to come from before the run, and that original line
+tOrg   long,auto
+bN     long,auto    !   the first known to come from after it
+bO     long,auto
+nFit   long,auto
+fQ     long,auto
+estT   long,auto
+estB   long,auto
+svP    long,auto
+  code
+  pWhy.free()
+  self.roDoubt = 0
+  if ~self.roOn then return 1.
+  if self.roFitOn
+    free(self.roFit)
+    self.roFitTxt.free()
+    free(self.roFitOrgs)
+  end
+  self.JoinToks(cur)
+  p = 1
+  loop x = 1 to cur._DataEnd
+    if cur.valuePtr[x] <> '<10>' then cycle.
+    curQ.cPos = p
+    curQ.cLen = x - p
+    curQ.cOrg = 0
+    if x > p
+      if cur.valuePtr[x - 1] = '<13>' then curQ.cLen -= 1.
+    end
+    add(curQ)
+    p = x + 1
+  end
+  curQ.cPos = p
+  curQ.cLen = cur._DataEnd - p + 1
+  curQ.cOrg = 0
+  add(curQ)
+  nO = records(self.roLines)
+  nC = records(curQ)
+  svP = pointer(self.tokens)
+  ln = 1                                     ! the origin of each current line that a token begins, by the
+  loop x = 1 to records(self.tokens)         !   line numbers the tokens carry - those of the last restamp, the
+    get(self.tokens, x)                      !   lines the line map is in - counted as SetLineNumbers counts
+    if errorcode() then break.
+    if not self.tokens.strBefore &= NULL
+      loop y = 1 to size(self.tokens.strBefore)
+        if self.tokens.strBefore[y] = '<10>' then ln += 1.
+      end
+    end
+    if ln > hd
+      hd = ln
+      if self.tokens.lineNo > 0 and ln <= nC ! a token written since the restamp has no line: not known
+        n = self.MapLine(self.tokens.lineNo)
+        get(curQ, ln)
+        if ~errorcode()
+          curQ.cOrg = n
+          curQ.cNew = self.lineMap.isNew     ! the row MapLine has just read
+          put(curQ)
+        end
+        get(self.tokens, x)
+      end
+    end
+    if not self.tokens.tok &= NULL and size(self.tokens.tok) = 1 and self.tokens.tok = '<10>' then ln += 1.
+    if not self.tokens.tok &= NULL and size(self.tokens.tok) > 1 then ln += self.TokInnerLFs(). ! lines inside one token: no origin of their own
+  end
+  if svP then get(self.tokens, svP).
+  if ln <> nC                                ! the walk does not count the lines the text has: no origin can be trusted, and a
+    self.roDoubt = 1                         !   place found by the text alone is a guess - so it is refused, never guessed
+    pWhy.setValue('the lines of the text cannot be matched to the lines of the file as read (' & ln & ' counted, ' & nC & ' in the text)')
+    return 0
+  end
+  c = 1
+  o = 1
+  loop while o <= nO
+    gS = o                                   ! the region lines up to the next generated line
+    minInd = -1
+    fixGap = 0
+    loop while o <= nO
+      get(self.roLines, o)
+      if self.roLines.own <= 0 then break.
+      get(self.roRegs, self.roLines.own)
+      if ~errorcode()
+        if self.roRegs.rKind <> vt:regEmbed then fixGap = 1.
+        if minInd < 0 or self.roRegs.rInd < minInd then minInd = self.roRegs.rInd.
+      end
+      o += 1
+    end
+    gapO = o - gS
+    if o > nO                                          ! the original ends with region lines: the rest of the text is theirs
+      atQ = nC + 1
+      do GapCheck
+      if ~ok then return 0.
+      return 1
+    end
+    rS = o                                             ! the generated run
+    loop while o <= nO
+      get(self.roLines, o)
+      if self.roLines.own > 0 then break.
+      o += 1
+    end
+    rE = o - 1
+    rLen = rE - rS + 1
+    atQ = 0
+    if rS = 1                                          ! it begins the file: it must begin the text
+      if nC >= rLen
+        q = 1
+        do RunAt
+        if ok then atQ = 1.
+      end
+    elsif rE = nO                                      ! it ends the file: it must end the text
+      if nC - rLen + 1 >= c
+        q = nC - rLen + 1
+        do RunAt
+        if ok then atQ = q.
+      end
+    elsif fixGap                                       ! a declaration or a control before it: as many lines as it had
+      q = c + gapO
+      do RunAt
+      if ok then atQ = q.
+    else
+      do Anchor
+      if self.roDoubt then return 0.
+    end
+    if ~atQ
+      pWhy.setValue('the generated line ' & rS & ' (' & self.RoTextOf(rS) & ') is not where it was, as it was')
+      return 0
+    end
+    if rS = 1 and rE = nO and nC <> rLen
+      pWhy.setValue('the file is all generated code, and a line was added to it')
+      return 0
+    end
+    do GapCheck
+    if ~ok then return 0.
+    c = atQ + rLen
+    prevE = rE
+  end
+  return 1
+
+! ---- the run rS..rE, not at the start or the end of the file, placed by the line map (see above): atQ, 0 none;
+!      roDoubt and pWhy when its place cannot be told
+Anchor routine
+  aQ = 0
+  aTwo = 0
+  sawRun = 0
+  lo = c
+  hi = nC
+  tN = c - 1                                           ! the last line of the run before, or the top of the file
+  tOrg = prevE
+  bN = nC + 1                                          ! the end of the file
+  bO = nO + 1
+  loop n = c to nC
+    get(curQ, n)
+    if errorcode() then break.
+    if ~curQ.cOrg then cycle.
+    if curQ.cOrg > rE                                  ! from after the run: the run stands above it
+      bN = n
+      bO = curQ.cOrg
+      hi = n - 1
+      break
+    end
+    if curQ.cOrg < rS                                  ! from before the run: the run stands below it
+      lo = n + 1
+      tN = n
+      tOrg = curQ.cOrg
+      cycle
+    end
+    sawRun = 1                                         ! from a line of the run: the run begins here
+    q = n - (curQ.cOrg - rS)
+    if q < c or q = aQ then cycle.
+    do RunAt
+    if ~ok then cycle.
+    if aQ
+      aTwo = 1
+      break
+    end
+    aQ = q
+  end
+  if aTwo
+    self.roDoubt = 1
+    pWhy.setValue('the generated line ' & rS & ' (' & self.RoTextOf(rS) & ') stands in two places, and which is the one' & |
+                  ' the generator wrote cannot be told')
+    exit
+  end
+  if sawRun
+    atQ = aQ                                             ! 0 when it is not there as it was
+    exit
+  end
+  nFit = 0                                               ! no line of the run is known by its tokens: by its text, between
+  fQ = 0                                                 !   the lines known to come from before and after it
+  loop q = lo to hi - rLen + 1
+    do RunAt
+    if ~ok then cycle.
+    nFit += 1
+    if nFit = 1 then fQ = q.
+  end
+  if nFit = 1
+    atQ = fQ
+    exit
+  end
+  if ~nFit then exit.
+  estT = tN + (rS - tOrg)                                ! two places or more: the line map's counts from above and from below
+  estB = bN - (bO - rS)
+  if estT = estB and estT >= lo and estT <= hi - rLen + 1
+    q = estT
+    do RunAt
+    if ok
+      atQ = q
+      exit
+    end
+  end
+  self.roDoubt = 1
+  pWhy.setValue('the generated line ' & rS & ' (' & self.RoTextOf(rS) & ') reads like ' & nFit - 1 & ' line(s) of the embed' & |
+                ' code next to it, and which is the one the generator wrote cannot be told')
+
+! ---- the original run rS..rE against the current lines from q: 1 in ok when every line is the same, byte for byte
+RunAt routine
+  ok = 0
+  if q < 1 or q + rLen - 1 > nC then exit.
+  loop x = 0 to rLen - 1
+    get(self.roLines, rS + x)
+    get(curQ, q + x)
+    if errorcode() then exit.
+    if self.roLines.bLen <> curQ.cLen then exit.
+    if ~curQ.cLen then cycle.
+    if cur.valuePtr[curQ.cPos : curQ.cPos + curQ.cLen - 1] <> self.roText.valuePtr[self.roLines.bPos : self.roLines.bPos + self.roLines.bLen - 1] then exit.
+  end
+  ok = 1
+
+! ---- the current lines c..atQ-1 stand where the original had gapO region lines from gS
+GapCheck routine
+  ok = 0
+  if ~gapO and atQ > c
+    pWhy.setValue('a line was added between two generated lines, above the generated line ' & rS & ' (' & self.RoTextOf(rS) & ')')
+    exit
+  end
+  if fixGap and atQ - c <> gapO
+    pWhy.setValue('a line was added to or taken out of a declaration or a control, original lines ' & gS & ' to ' & gS + gapO - 1)
+    exit
+  end
+  if minInd > 0
+    loop q = c to atQ - 1
+      get(curQ, q)
+      if errorcode() then break.
+      gB = 0                                             ! the first byte that is not a blank or a tab, 0 = a blank line
+      loop x = curQ.cPos to curQ.cPos + curQ.cLen - 1
+        case val(cur.valuePtr[x])
+        of 32 orof 9
+        else
+          gB = x
+          break
+        end
+      end
+      if ~gB then cycle.
+      if self.IsDebugText(cur.valuePtr[curQ.cPos : curQ.cPos + curQ.cLen - 1]) then cycle. ! its '?' has to stand in column 1
+      if gB - curQ.cPos >= minInd                        ! the indent the generator added: its first minInd bytes, blanks.
+        loop x = curQ.cPos to curQ.cPos + minInd - 1     !   What stands after them is the block's own indent, and a tab
+          if cur.valuePtr[x] <> ' ' then gB = 0 ; break. !   there is the user's
+        end
+      else
+        gB = 0
+      end
+      if gB then cycle.
+      pWhy.setValue('a line of the embed at original line ' & gS & ' does not keep the indent of ' & minInd & ' the generator gave it')
+      exit
+    end
+  end
+  if self.roFitOn and gapO > 0                           ! --txa=: where these region lines are now, for the write-back
+    clear(self.roFit)
+    self.roFit.fFirstO = gS
+    self.roFit.fNO     = gapO
+    self.roFit.fPos    = self.roFitTxt._DataEnd + 1
+    self.roFit.fNC     = 0
+    self.roFit.fOrgAt  = records(self.roFitOrgs) + 1
+    loop q = c to atQ - 1
+      get(curQ, q)
+      if errorcode() then break.
+      if curQ.cLen > 0 then self.roFitTxt.append(cur.valuePtr[curQ.cPos : curQ.cPos + curQ.cLen - 1]).
+      self.roFitTxt.append('<10>')
+      self.roFitOrgs.foOrg = curQ.cOrg                   !   and where each came from, by the line map
+      self.roFitOrgs.foNew = curQ.cNew
+      add(self.roFitOrgs)
+      self.roFit.fNC += 1
+    end
+    self.roFit.fLen = self.roFitTxt._DataEnd - self.roFit.fPos + 1
+    add(self.roFit)
+  end
+  ok = 1
+
+! ------------------------------------------------------------------------------------
+! THE REPORT ROWS OF A CLEAN-UP ARE WRITTEN HERE, and each caller says what its row is:
+! a change made (vt:rowChange), a change looked at and not made (vt:rowRefused), or
+! anything else (vt:rowNote). A reader of the report that lists the changes - VitStyle's
+! Changes list - takes them from logRows, so it never has to tell a change from a note by
+! the words of the row.
+!   LogRow      a built-in's row in the usual spelling, `BUILTIN <name> line <n>: <text>`
+!   LogRowAs    a row the caller spells whole; pLine is the line it is about, 0 for none
+!   LogRuleRow  a rule's row, `rule <id> line <n><text>`; pText brings its own ': ' or ' WORD'
+!   ChangeAt    counts a change and lists it; the three above call it for a change, and a
+!               clean-up that writes no row of its own for a change calls it directly
+! pName arrives clipped. No row text ends in a line break: it is added here.
+! ------------------------------------------------------------------------------------
+VitTokenize.LogRow Procedure(StringTheory pLog, BYTE pKind, STRING pName, LONG pLine, STRING pText)
+  code
+  pLog.append('BUILTIN ' & pName & ' line ' & pLine & ': ' & pText & '<13,10>')
+  if pKind = vt:rowChange then self.ChangeAt(0, pLine, pName & ': ' & pText).
+
+! ---- 1 = pText is in the part of the report that is about the file in hand. The rows of the files before it
+!      in the run are not looked at: the same row is as true of this file, and is written for it too
+VitTokenize.SaidHere Procedure(StringTheory pLog, STRING pText)
+  code
+  if pLog._DataEnd <= self.logFrom then return 0.
+  return choose(pLog.findChars(pText, self.logFrom + 1) > 0)
+
+! ---- a refusal asked again on every pass is written once a file: on the first pass that makes it
+VitTokenize.LogRowOnce Procedure(StringTheory pLog, BYTE pKind, STRING pName, LONG pLine, STRING pText)
+  code
+  if self.SaidHere(pLog, 'BUILTIN ' & pName & ' line ' & pLine & ': ' & pText & '<13,10>') then return.
+  self.LogRow(pLog, pKind, pName, pLine, pText)
+
+VitTokenize.LogRowAs Procedure(StringTheory pLog, BYTE pKind, LONG pLine, STRING pRow)
+  code
+  pLog.append(pRow & '<13,10>')
+  if pKind <> vt:rowChange then return.
+  if size(pRow) > 8 and pRow[1 : 8] = 'BUILTIN '  ! a list of changes names the built-in, without the word
+    self.ChangeAt(0, pLine, pRow[9 : size(pRow)])
+  else
+    self.ChangeAt(0, pLine, pRow)
+  end
+
+VitTokenize.LogRuleRow Procedure(StringTheory pLog, BYTE pKind, LONG pRule, LONG pLine, STRING pText)
+  code
+  pLog.append('rule ' & pRule & ' line ' & pLine & pText & '<13,10>')
+  if pKind <> vt:rowChange then return.
+  if size(pText) > 2 and pText[1] = ':' ! `: before ==> after` is listed without its ': '
+    self.ChangeAt(pRule, pLine, pText[3 : size(pText)])
+  else
+    self.ChangeAt(pRule, pLine, left(pText))
+  end
+
+VitTokenize.ChangeAt Procedure(LONG pRule, LONG pLine, STRING pText)
+  code
+  self.nChgRows += 1
+  if ~self.rowsOn then return.
+  clear(self.logRows)
+  self.logRows.rule = pRule
+  self.logRows.ln   = pLine
+  self.logRows.txt  = pText
+  self.logRows.lint = self.lintRows
+  add(self.logRows)
+
+! ---- a clean-up that takes back what it wrote to the report takes back its listed changes too
+VitTokenize.RowsBackTo Procedure(LONG pRows, LONG pCount)
+  code
+  self.nChgRows = pCount
+  loop while records(self.logRows) > pRows
+    get(self.logRows, records(self.logRows))
+    if errorcode() then break.
+    delete(self.logRows)
+  end
+
+! ------------------------------------------------------------------------------------
+! WHERE A TOKEN SITS IN A LIST OF ARGUMENTS. One answer for every clean-up that asks.
+!
+! ( [ and { each open a level and ) ] and } each close one, whatever their kind: on code that
+! compiles the count is exact, and the kind is the caller's question, asked of the opening
+! bracket this hands back - '(' a call or a grouping, '[' a subscript, a brace a property. A comma
+! counts only at the level of the bracket asked about, so in
+!     GetPosition(?Sheet{PROP:Child, n}, x, y, w, h)
+! n is the second item of the property, not an argument of GetPosition, and x is its second
+! argument. A string literal is one token and is never a bracket or a comma, whatever it holds.
+!
+!   BracketStep  1 for an opening bracket, -1 for a closing one, 0 for anything else
+!   ArgSlotOf    the item of the innermost bracket round pTok that pTok is in, counting from 1,
+!                with that bracket in pOpen. It answers for any token of the item, not only its
+!                first. 0, and pOpen 0, when the walk back reaches a ';', the end of a line or
+!                the start of the file first: the token is in no bracket on its statement.
+! ------------------------------------------------------------------------------------
+VitTokenize.BracketStep Procedure(LONG pIx)
+  code
+  get(self.tokens, pIx)
+  if errorcode() or self.tokens.tok &= NULL then return 0.
+  if self.tokens.type = vt:literal or size(self.tokens.tok) <> 1 then return 0.
+  case self.tokens.tok
+  of '(' orof '[' orof '{{'
+    return 1
+  of ')' orof ']' orof '}'
+    return -1
+  end
+  return 0
+
+! ------------------------------------------------------------------------------------
+! Is the token at pIx a '.' that joins a member to what stands in front of it - `c . setValue`,
+! `a[i] . name` - rather than the '.' that ends a block? Clarion spells both the same; the
+! tokenizer types them apart (a block-ending dot is vt:end).
+! ------------------------------------------------------------------------------------
+VitTokenize.IsMemberDot Procedure(LONG pIx)
+  code
+  get(self.tokens, pIx)
+  if errorcode() or self.tokens.tok &= NULL then return 0.
+  if self.tokens.tok <> '.' then return 0.
+  return choose(self.tokens.type = vt:dot)
+
+! ------------------------------------------------------------------------------------
+! What is the token at pTok to the plain name pNameU (upper case, no dot)?
+!    1   the name itself                      buf = 1   f(buf)   buf[2]
+!    2   the root of a merged member          buf.setValue   buf.valuePtr[1]   - pDot is the
+!                                             place of the first '.' in the token's text
+!   -1   a member of something else           Counter.buf   self . buf - the token before it
+!                                             is a member dot
+!    0   anything else                        another name, Counter.buf as one token, pre:buf
+! The buffer is left on pTok.
+! ------------------------------------------------------------------------------------
+VitTokenize.NameRefAt Procedure(LONG pTok, STRING pNameU, *LONG pDot)
+n  long,auto
+  code
+  pDot = 0
+  if pTok > 1 and self.IsMemberDot(pTok - 1) then get(self.tokens, pTok) ; return -1.
+  get(self.tokens, pTok)
+  if errorcode() or self.tokens.tok &= NULL then return 0.
+  n = len(clip(self.tokens.tok))
+  if ~n then return 0.
+  pDot = instring('.', self.tokens.tok[1 : n], 1, 1)
+  if pDot > 1
+    if upper(self.tokens.tok[1 : pDot - 1]) = pNameU then return 2.
+  elsif ~pDot
+    if upper(self.tokens.tok[1 : n]) = pNameU then return 1.
+  end
+  return 0
+
+! ------------------------------------------------------------------------------------
+! How many items does the bracket at pOpen hold? 0 for an empty pair; otherwise one more than
+! the commas at its own level - a comma inside a nested call, subscript or property is not
+! counted: f(a[i, j], ?L{PROPLIST:Width, 1}) holds two. -1 when pOpen is not an opening
+! bracket, or no closing one follows.
+! ------------------------------------------------------------------------------------
+VitTokenize.ArgCount Procedure(LONG pOpen)
+j  long,auto
+dp long
+n  long,auto
+  code
+  if self.BracketStep(pOpen) <> 1 then return -1.
+  if self.BracketStep(pOpen + 1) = -1 then return 0.
+  n = 1
+  loop j = pOpen to self.records()
+    dp += self.BracketStep(j)
+    if ~dp then return n.
+    if dp = 1 and self.GetTok(j) = ',' then n += 1.
+  end
+  return -1
+
+VitTokenize.ArgSlotOf Procedure(LONG pTok, *LONG pOpen)
+j      long,auto
+depth  long,auto
+slot   long,auto
+  code
+  pOpen = 0
+  depth = 0
+  slot  = 1
+  loop j = pTok - 1 to 1 by -1
+    get(self.tokens, j)
+    if errorcode() or self.tokens.tok &= NULL then break.
+    if self.tokens.type = vt:literal or size(self.tokens.tok) <> 1 then cycle.
+    case self.tokens.tok
+    of '<10>' orof ';'
+      break ! never past the statement
+    of ')'    orof ']' orof '}'
+      depth += 1
+    of '('    orof '[' orof '{{'
+      if ~depth
+        pOpen = j
+        return slot
+      end
+      depth -= 1
+    of ','
+      if ~depth then slot += 1.
+    end
+  end
+  return 0
 
 ! ------------------------------------------------------------------------------------
 VitTokenize.CheckLevels Procedure ! check levels do not go negative: a '-' needs to match an earlier '+'
@@ -1730,6 +3134,8 @@ VitTokenize.TokenIsReservedWord Procedure() !virtual  note: this may include som
  code
   if self.Tokens.firstOnLine and self.BufColOne()
     return FALSE ! if first token on line and in column 1 then it can be an identifier despite using a "reserved word"
+  elsif size(self.Tokens.tok) > 11 and ~instring(' ', self.Tokens.tok, 1, 1)
+    return FALSE ! longer than APPLICATION, the longest word of the list
   elsif size(self.Tokens.tok) > 1 and instring(' ' & upper(self.tokens.tok) & ' ',reservedWords,1,1)
     return TRUE
   else
@@ -1745,7 +3151,9 @@ VitTokenize.TokenIsReservedWord Procedure() !virtual  note: this may include som
 ! ------------------------------------------------------------------------------------
 VitTokenize.TokenIsDataType Procedure() !virtual  note: data types that we look to put auto on
  code
-  if size(self.Tokens.tok) > 1 and instring(' ' & upper(self.tokens.tok) & ' ',dataTypes,1,1)
+  if size(self.Tokens.tok) > 8 and ~instring(' ', self.Tokens.tok, 1, 1)
+    return FALSE ! longer than PDECIMAL and UNSIGNED, the longest words of the list
+  elsif size(self.Tokens.tok) > 1 and instring(' ' & upper(self.tokens.tok) & ' ',dataTypes,1,1)
     return TRUE
   else
     return FALSE
@@ -1908,6 +3316,7 @@ x             long,auto
 y             long,auto
 svPtr         long,auto
 toEOL         long
+spOn          long ! the whole stream is joined and keepSpell is set: a name is written as it was written
 !eNoComments   equate(-1)
 eWithComments equate(-2)
  code
@@ -1919,6 +3328,13 @@ eWithComments equate(-2)
     pEnd = records(self.tokens)
   end
   svPtr = pointer(self.tokens)                  ! save pointer position for restore at end
+  if self.keepSpell and ~toEOL and pStart = 1
+    if not self.spellQ &= NULL
+      if pEnd = records(self.tokens)
+        spOn = 1
+      end
+    end
+  end
   loop x = pStart to pEnd
     Get(self.tokens, x)
     if toEOL
@@ -1945,7 +3361,7 @@ eWithComments equate(-2)
     if not self.tokens.tok &= NULL
       if self.tokens.tok = '<10>'
         st.append('<13,10>')
-      else
+      elsif ~spOn or ~self.SpellPut(st)
         st.append(self.tokens.tok)
       end
     end
@@ -1957,6 +3373,7 @@ eWithComments equate(-2)
 VitTokenize.FreeToks     Procedure()            !, virtual
 i               LONG,AUTO
  code
+  self.nEdit += 1
   if self.tokens &= null then return.
 
   LOOP i = 1 to records(self.tokens)
@@ -1965,6 +3382,7 @@ i               LONG,AUTO
     dispose(self.Tokens.strBefore)
   END
   free(self.tokens)
+  self.FreeSpell()
   if not self.vars &= NULL
     free(self.vars)  ! the varType table is PER-PARSE. Left standing it survives into the next
   end                !   ParseText on a reused tokenizer and changes LEVEL stamping of identical text - the level census
@@ -1973,6 +3391,139 @@ i               LONG,AUTO
                      !   tokenising, before SetLineNumbers has run: `if firstOnLine and strBefore &= NULL then return FALSE`. So on a REUSED tokenizer (RejoinReparse after every rewrite pass) a stale
                      !   TRUE would stop every column-1 token being a reserved word for the whole pass. Same class as the per-parse vars table two lines above, so clear it for the same reason.
   self.fileSize = 0  ! reset size of file read in
+
+! ------------------------------------------------------------------------------------
+! THE SPELLING OF A JOINED NAME. The label merge joins `Grp .Fld` into the one token `Grp.Fld`,
+! which is the name every lookup reads. The blanks in front of the dot are not in it, so what was
+! written is kept here, beside the token: one row of spellQ for each such name, found by the
+! address of the token's text. JoinToks writes it in place of the token's text when keepSpell is
+! set and the whole stream is joined. With keepSpell off nothing is kept: the merge asks it first.
+!
+! spellQ is made by the first name that needs it and freed with the tokens, so a text with no
+! blank before a member dot - nearly every text, and every fragment - has none, and pays a NULL
+! test. A row is used only while it still spells its token: with its blanks taken out it must be
+! the token's text, letter for letter. A token that was changed or deleted since, or whose
+! address another text now has, therefore writes as it is.
+! ------------------------------------------------------------------------------------
+VitTokenize.FreeSpell Procedure()
+i  long,auto
+ code
+  dispose(self.spellPend)
+  if self.spellQ &= NULL then return.
+  loop i = 1 to records(self.spellQ)
+    get(self.spellQ, i)
+    dispose(self.spellQ.txt)
+  end
+  free(self.spellQ)
+  dispose(self.spellQ)
+
+! ------------------------------------------------------------------------------------
+! The label merge is about to join three rows of pQ: the first name at pDot - 1, the dot at pDot,
+! and a second name whose row is gone already. pName holds the joined text, first.second.
+! When the dot has blanks in front of it, or the first name has a spelling of its own - it was
+! joined a moment ago, `a .b` of `a .b.c` - the spelling of the whole name is built in spellPend
+! for SpellSet. Otherwise spellPend is left NULL. The buffer of pQ is left on the dot.
+! ------------------------------------------------------------------------------------
+VitTokenize.SpellHold Procedure(TokenQType pQ, LONG pDot, StringTheory pName)
+f    long,auto   ! the length of the first name
+a    long,auto   ! and of the first name as written
+g    long,auto   ! the blanks in front of the dot
+b    long,auto   ! the length of the second name
+old  long        ! the first name has a spelling kept
+ code
+  dispose(self.spellPend)
+  get(pQ, pDot - 1)
+  if errorcode() or pQ.tok &= NULL then get(pQ, pDot) ; return.
+  f = size(pQ.tok)
+  a = f
+  if not self.spellQ &= NULL
+    self.spellQ.addr = address(pQ.tok)
+    get(self.spellQ, self.spellQ.addr)
+    if ~errorcode()
+      old = 1
+      a = size(self.spellQ.txt)
+    end
+  end
+  get(pQ, pDot)
+  g = 0
+  if not pQ.strBefore &= NULL then g = size(pQ.strBefore).
+  if ~old and ~g then return.                                                   ! written as it is joined: nothing to keep
+  b = pName._DataEnd - f - 1
+  if b < 1 then return.
+  self.spellPend &= new STRING(a + g + 1 + b)
+  if old                                                                        ! the first name as written; its row goes, as its token is about to
+    self.spellPend[1 : a] = self.spellQ.txt
+    dispose(self.spellQ.txt)
+    delete(self.spellQ)
+  else
+    self.spellPend[1 : a] = pName.valuePtr[1 : f]
+  end
+  if g then self.spellPend[a + 1 : a + g] = pQ.strBefore.
+  self.spellPend[a + g + 1 : a + g + 1 + b] = pName.valuePtr[f + 1 : f + 1 + b] ! the dot and the second name
+
+! ------------------------------------------------------------------------------------
+! The spelling SpellHold built belongs to the token whose text is at pAddr. A row that address
+! has already is one a token left behind, and goes.
+! ------------------------------------------------------------------------------------
+VitTokenize.SpellSet Procedure(LONG pAddr)
+ code
+  if self.spellPend &= NULL then return.
+  if self.spellQ &= NULL then self.spellQ &= new SpellQType.
+  self.spellQ.addr = pAddr
+  get(self.spellQ, self.spellQ.addr)
+  if ~errorcode()
+    dispose(self.spellQ.txt)
+    delete(self.spellQ)
+  end
+  self.spellQ.addr = pAddr
+  self.spellQ.txt &= self.spellPend
+  add(self.spellQ, self.spellQ.addr)
+  self.spellPend &= NULL
+
+! ------------------------------------------------------------------------------------
+! The text at pFrom is gone: the token has its text at pTo now, or, with pTo 0, the token is gone
+! too. A spelling kept for it follows the token, or goes with it. The caller has seen that spellQ
+! is there.
+! ------------------------------------------------------------------------------------
+VitTokenize.SpellMove Procedure(LONG pFrom, LONG pTo)
+ code
+  self.spellQ.addr = pFrom
+  get(self.spellQ, self.spellQ.addr)
+  if errorcode() then return.
+  dispose(self.spellPend)
+  if pTo
+    self.spellPend &= self.spellQ.txt
+  else
+    dispose(self.spellQ.txt)
+  end
+  delete(self.spellQ)
+  if pTo then self.SpellSet(pTo).
+
+! ------------------------------------------------------------------------------------
+! JoinToks, for the token in the tokens buffer: 1 = a spelling is kept for it and still spells
+! it - the token's text with blanks in front of a dot - and it was appended to st in place of
+! the text. 0 = nothing appended. The caller has seen that spellQ is there.
+! ------------------------------------------------------------------------------------
+VitTokenize.SpellPut Procedure(StringTheory st)
+i  long,auto
+j  long,auto
+ code
+  self.spellQ.addr = address(self.tokens.tok)
+  get(self.spellQ, self.spellQ.addr)
+  if errorcode() then return 0.
+  j = 0
+  loop i = 1 to size(self.spellQ.txt)
+    case val(self.spellQ.txt[i])
+    of 32 orof 9
+      cycle
+    end
+    j += 1
+    if j > size(self.tokens.tok) then return 0.
+    if self.spellQ.txt[i] <> self.tokens.tok[j] then return 0.
+  end
+  if j <> size(self.tokens.tok) then return 0.
+  st.append(self.spellQ.txt)
+  return 1
 
 ! ------------------------------------------------------------------------------------
 ! Empty the search pattern queue, disposing the token reference on every row.
@@ -2006,6 +3557,7 @@ i               LONG,AUTO
 ! ------------------------------------------------------------------------------------
 VitTokenize.MoveTok       Procedure(LONG pSrc, LONG pDst) !,LONG,proc,virtual
   code
+  self.nEdit += 1
   if self.Tokens &= null or               |
      ~pSrc               or               |
      pDst < 0                             ! note: destination 0 means end of queue
@@ -2059,6 +3611,7 @@ VitTokenize.MoveToks      Procedure(LONG pSrc, LONG pDst, LONG pNumToMove) !,LON
 ! GET the token first; meaningful only for a first-on-line token.
 ! ------------------------------------------------------------------------------------
 VitTokenize.BufColOne Procedure() !,LONG,virtual
+k  long,auto
   code
   ! A FRAGMENT HAS NO COLUMN 1. A replacement is parsed on its own before being spliced into
   !   the middle of a line, and its first token has no trivia in front of it - which is what
@@ -2068,8 +3621,87 @@ VitTokenize.BufColOne Procedure() !,LONG,virtual
   !   not true of EXIT, RETURN or ACCEPT. The caller says which it is; a file parse never sets it.
   if self.midLine then return 0.
   if self.tokens.strBefore &= NULL then return 1.
-  if self.tokens.strBefore[size(self.tokens.strBefore)] = '<10>' then return 1.
-  return 0
+  if self.tokens.strBefore[size(self.tokens.strBefore)] <> '<10>' then return 0.
+  loop k = 1 to size(self.tokens.strBefore) ! the row a | carries on: blanks, then the bar, come first
+    case val(self.tokens.strBefore[k])
+    of 32  orof 9                           ! <space> orof <tab>
+    of 124                                  ! '|'
+      return 0
+    else
+      break
+    end
+  end
+  return 1
+
+! ------------------------------------------------------------------------------------
+! Is the token at pIx the first token of a row that a '|' carries on from the row above?
+! Answered from the stream, not from the text in front of the token: where a row is carried
+! on, the tokenizer makes no line-end token, so the token before the row's first token is
+! the last token of the row above. A '|' inside a comment, or on a line of an OMIT block
+! folded in front of the token, cannot be taken for one. 0 for a token that is not first on
+! its line, and for the first token. The buffer is left on pIx.
+! ------------------------------------------------------------------------------------
+VitTokenize.IsContRow Procedure(LONG pIx) !,BYTE,virtual
+ans  byte
+  code
+  if pIx <= 1 then return 0.
+  get(self.tokens, pIx)
+  if errorcode() then return 0.
+  if ~self.tokens.firstOnLine then return 0.
+  get(self.tokens, pIx - 1)
+  if ~errorcode() and not self.tokens.tok &= NULL
+    if self.tokens.tok[1] <> '<10>' then ans = 1.
+  end
+  get(self.tokens, pIx)
+  return ans
+
+! ------------------------------------------------------------------------------------
+! Is the token at pIx a '?' in column 1 with a TAB straight after it? The compiler reads such a '?' as a
+! LABEL, and the statement after it runs in every build. Only a '?' with a BLANK after it is the debug
+! mark, which leaves its line out of a release build (measured 17 Dec 2026). The buffer is left on pIx.
+! ------------------------------------------------------------------------------------
+VitTokenize.IsQLabel Procedure(LONG pIx) !,BYTE,virtual
+ans  byte
+  code
+  get(self.tokens, pIx)
+  if errorcode() or self.tokens.tok &= NULL then return 0.
+  if size(self.tokens.tok) <> 1 or self.tokens.tok[1] <> '?' then return 0.
+  if ~self.tokens.firstOnLine or ~self.BufColOne() then return 0.
+  get(self.tokens, pIx + 1)
+  if ~errorcode() and not self.tokens.strBefore &= NULL
+    if self.tokens.strBefore[1] = '<9>' then ans = 1.
+  end
+  get(self.tokens, pIx)
+  return ans
+
+! ------------------------------------------------------------------------------------
+! Is the token at pIx, which starts in column pCol of its line, the debug mark of that line? That is a '?'
+! alone in column 1, in a .txa as well: there such a line stays where it is while the code is moved one right. A
+! '?' with a TAB after it is a label - see IsQLabel. The buffer is left on pIx.
+! ------------------------------------------------------------------------------------
+VitTokenize.IsDebugMark Procedure(LONG pIx, LONG pCol) !,BYTE,virtual
+ans  byte,auto
+  code
+  if pCol <> 1 then return 0.
+  get(self.tokens, pIx)
+  if errorcode() or self.tokens.tok &= NULL then return 0.
+  if size(self.tokens.tok) <> 1 or self.tokens.tok[1] <> '?' then return 0.
+  ans = 1
+  get(self.tokens, pIx + 1)
+  if ~errorcode() and not self.tokens.strBefore &= NULL
+    if self.tokens.strBefore[1] = '<9>' then ans = 0.
+  end
+  get(self.tokens, pIx)
+  return ans
+
+! ------------------------------------------------------------------------------------
+! The same question about the text of a line: does it begin with the debug mark, a '?' with a blank after it?
+! ------------------------------------------------------------------------------------
+VitTokenize.IsDebugText Procedure(STRING pLine) !,BYTE,virtual
+  code
+  if pLine[1] <> '?' then return 0.
+  if size(pLine) = 1 then return 1.
+  return choose(pLine[2] = ' ')
 
 ! ------------------------------------------------------------------------------------
 ! The token text at pTokNumber, or '' if there is none.
@@ -2147,6 +3779,7 @@ x   long
 ! ------------------------------------------------------------------------------------
 VitTokenize.SetTok       Procedure(long pTokNumber,STRING pValue,<string pStrBefore>) !,virtual
  code
+  self.nEdit += 1
   if omitted(pStrBefore) ! do NOT remove this as blank string will replace existing StrBefore !!!
     self.setTok(pTokNumber, pValue)
   else
@@ -2168,20 +3801,35 @@ VitTokenize.SetTok       Procedure(long pTokNumber,STRING pValue,<string pStrBef
 ! rewritten from a label into an operator classifies correctly without the caller asking.
 ! ------------------------------------------------------------------------------------
 VitTokenize.SetTok       Procedure(long pTokNumber,*STRING pValue,<string pStrBefore>) !,virtual
+wasAt  long,auto                                                                       ! where the text was
+wasNm  long,auto                                                                       ! the token was a name: a structure word written over it stays one
  code
+  self.nEdit += 1
   Get(self.tokens,pTokNumber)
   if errorcode()
     self.AddTok(pTokNumber, pValue, pStrBefore)
   else
+    wasNm = choose(self.tokens.type = vt:label)
+    if self.roOn and ~self.roHit                       ! --generated: the first token changed on a read-only line is remembered
+      if self.RoTokRO(pTokNumber)
+        self.roHit = self.MapLine(self.RoLineOfTok(pTokNumber))
+        if self.roHit < 1 then self.roHit = 1.         !   a token with no stamp still counts
+      end
+      Get(self.tokens,pTokNumber)                      !   and the buffer is put back on the token
+    end
     if address(pValue) and size(self.Tokens.tok) = size(pValue)
       self.tokens.tok = pValue
     else
+      wasAt = 0
+      if not self.Tokens.tok &= NULL then wasAt = address(self.Tokens.tok).
       Dispose(self.Tokens.tok)
       if size(pValue) and address(pValue)
         self.Tokens.tok &= new string(size(pValue))
         self.tokens.tok = pValue
+        if wasAt and not self.spellQ &= NULL then self.SpellMove(wasAt, address(self.Tokens.tok)).
       else
         self.Tokens.tok &= NULL
+        if wasAt and not self.spellQ &= NULL then self.SpellMove(wasAt, 0).
       end
     end
     if not omitted(pStrBefore)
@@ -2194,7 +3842,10 @@ VitTokenize.SetTok       Procedure(long pTokNumber,*STRING pValue,<string pStrBe
       end
     end
 
-    self.TokenType() ! sets self.tokens.type
+    self.TokenType()                            ! sets self.tokens.type
+    if wasNm and self.tokens.type = vt:reservedWord and self.tokens.level = ' '
+      if instring(' ' & upper(self.tokens.tok) & ' ', strucNames, 1, 1) then self.tokens.type = vt:label.
+    end
 
     put(self.tokens)
 ?   assert(~errorcode())
@@ -2267,7 +3918,11 @@ nRt   long,auto !   notes already on that line whose site is to the RIGHT of thi
 nSep  long,auto !   the tool's own '  ! ' separators in the text
 nIx   long,auto
 nPos  long,auto
+mkOff byte      ! the line ends with a .txa shift mark: it is taken off while the note goes in and put back last
+mkLen long,auto !   the length of the trivia that held it
+mkNew &STRING   !   and that trivia without it
   code
+  self.nEdit += 1
   if size(pStr) = 0 then return.
   sTok = pTokNumber
 
@@ -2293,6 +3948,22 @@ nPos  long,auto
     end
     if not self.tokens.tok &= NULL and (self.tokens.tok = '<10>' or (pComment = 3 and (self.tokens.tok = ';' or lower(self.tokens.tok) = 'then'))) ! EOL; the null test first - tok is a reference and may be unset
 ! self.TraceIt('InsertStringAtEOL:  EOL')
+      if pComment <> 3 and not self.Tokens.strBefore &= NULL             ! a .txa line moved out of column 1 ENDS with its shift
+        mkLen = size(self.Tokens.strBefore)                              !   mark, and only a mark that ends its line is undone
+        if self.isTxa and mkLen >= 2 and self.Tokens.strBefore[mkLen - 1 : mkLen] = '!<3>'
+          mkOff = 1
+          if mkLen > 2
+            mkNew &= new string(mkLen - 2)
+            mkNew  = self.Tokens.strBefore[1 : mkLen - 2]
+            dispose(self.Tokens.strBefore)
+            self.Tokens.strBefore &= mkNew
+          else                                                           ! the mark was all there was
+            dispose(self.Tokens.strBefore)
+            self.Tokens.strBefore &= NULL
+          end
+          put(self.tokens)
+        end
+      end
       if pComment=3
 !        self.AppendStrBefore(pTokNumber, pStr)
         self.InsertString(pTokNumber, pStr)                              ! 3 = not a comment so insert tokens not comment
@@ -2308,12 +3979,13 @@ nPos  long,auto
       else                                                               !   and among the notes already there, in SOURCE order
         self.AppendStrBefore(pTokNumber, ' ! ' & pStr)
       end
+      if mkOff then self.AppendStrBefore(pTokNumber, '!<3>').            ! the shift mark ends the line again
       break
     end
 
     ! careful: with continuations ('|') there is no <10> token but CRLF is included in strBefore
     !          of first token on next line.
-    if self.tokens.firstOnLine and pTokNumber > sTok and pComment <> 3   ! continuation line - CRLF is in StrBefore
+    if (self.tokens.firstOnLine or (not self.tokens.strBefore &= NULL and instring('<10>', self.tokens.strBefore, 1, 1))) and pTokNumber > sTok and pComment <> 3 ! continuation line - CRLF is in StrBefore; a token spliced in by the rule is not marked first on its row yet
 ! self.TraceIt('InsertStringAtEOL: first on line: ' & self.tokens.tok )
       if self.tokens.strBefore &= NULL
         self.TraceIt('VitTokenize.InsertStringAtEOL - expecting continuation line: line ' & self.tokens.LineNo)
@@ -2386,14 +4058,20 @@ st StringTheory ! put this into routine so only declared when needed
     self.TraceIt('VitTokenize.InsertStringAtEOL - expecting CRLF in continuation line: line ' & self.tokens.LineNo)
   end
   st.setValueFromLine(1)                 ! text before CRLF
+  if self.isTxa and st._DataEnd >= 2 and st.endsWith('!<3>')
+    st.setLength(st._DataEnd - 2)        ! a .txa shift mark ends the row: the note goes in front of it
+    mkOff = 1
+  end
   if pComment=2                          ! make comment and prepend to existing text
     st.replace('|',' ',1)                ! get rid of first | continuation char as we are adding one at start
     st.clip()
     st.prepend(' | ' & pStr)
   elsif ~pComment
     st.append(pStr)                      ! caller wants raw text, not a comment
-  elsif st.containsByte(33)              ! a comment is already parked after the bar: the note goes in
-    nEol = self.tokens.lineNo ; nPos = 0 !   as a second comment after it, and among the notes already
+  elsif st.containsByte(33)              ! a comment is already parked after the bar: the note goes in  ! '!'
+    get(self.tokens, pTokNumber - 1)     !   as a second comment after it, and among the notes already -
+    nEol = self.tokens.lineNo ; nPos = 0 !   keyed by the bar row, not the row below whose first token
+    get(self.tokens, pTokNumber)         !   holds the bar row's trivia
     do NoteCountRight                    !   there in SOURCE order - the same as on a plain line
     if nRt
       nSep = 0
@@ -2420,6 +4098,7 @@ st StringTheory ! put this into routine so only declared when needed
   else                                   ! this is the right home for them. Append with a ' | ' separator:
     st.append(' | ' & pStr)              ! raw text with no separator and no '!' runs several notes
   end                                    ! together, as in `... or |'[''&'''''`
+  if mkOff then st.append('!<3>').       ! and the mark ends the row again
   st.setLineFromValue(1)
   st.join('<13,10>')
   self.SetStrBefore(pTokNumber, st.getValue())
@@ -2435,6 +4114,7 @@ st StringTheory ! put this into routine so only declared when needed
 VitTokenize.PrependStrBefore    Procedure(long pTokNumber, string pStrBefore) !,virtual
 ! insert string at start of existing strBefore
   code
+  self.nEdit += 1
   if size(pStrBefore) = 0 then return.
 
   Get(self.tokens,pTokNumber)
@@ -2462,6 +4142,7 @@ VitTokenize.PrependStrBefore    Procedure(long pTokNumber, string pStrBefore) !,
 ! ------------------------------------------------------------------------------------
 VitTokenize.AppendStrBefore    Procedure(long pTokNumber, string pStrAfter) !,virtual
   code
+  self.nEdit += 1
   if size(pStrAfter) = 0 then return.
 
   Get(self.tokens,pTokNumber)
@@ -2489,6 +4170,7 @@ VitTokenize.AppendStrBefore    Procedure(long pTokNumber, string pStrAfter) !,vi
 ! ------------------------------------------------------------------------------------
 VitTokenize.SetStrBefore    Procedure(long pTokNumber, string pStrBefore) !,virtual
  code
+  self.nEdit += 1
   Get(self.tokens,pTokNumber)
   if errorcode()
     self.TraceIt('error in VitTokenize.SetStrBefore: token# ' & pTokNumber & ' does not exist')
@@ -2533,6 +4215,7 @@ VitTokenize.AddTok       Procedure(long pTokNumber=0,STRING pValue,<string pStrB
 ! ------------------------------------------------------------------------------------
 VitTokenize.AddTok       Procedure(long pTokNumber=0,*STRING pValue,<string pStrBefore>)
  code
+  self.nEdit += 1
 
   clear(self.tokens)
   if size(pValue) and address(pValue)
@@ -2559,8 +4242,10 @@ VitTokenize.AddTok       Procedure(long pTokNumber=0,*STRING pValue,<string pStr
 ! ------------------------------------------------------------------------------------
 VitTokenize.DeleteTok    Procedure(long pTokNumber)
  code
+  self.nEdit += 1
   Get(self.Tokens,pTokNumber)
   if ~errorcode()
+    if not self.spellQ &= NULL and not self.Tokens.Tok &= NULL then self.SpellMove(address(self.Tokens.Tok), 0).
     dispose(self.Tokens.Tok)
     dispose(self.Tokens.strBefore)
     delete(self.Tokens)
@@ -2582,20 +4267,46 @@ VitTokenize.DeleteTok    Procedure(long pTokNumber)
 ! way through - removing the last row first cannot move the rows still to be removed. The
 ! same reason VitRewrite applies its matches right-to-left.
 ! ------------------------------------------------------------------------------------
-VitTokenize.DeleteToks    Procedure(long pStart,long pEnd)
+VitTokenize.DeleteToks    Procedure(long pStart,long pEnd, byte pRaw=0)
 x       long,auto
  code
   if pStart < 1 then pStart = 1.
   if pEnd > records(self.tokens)
     pEnd = records(self.tokens)
   elsif pEnd < 1
-    pEnd += records(self.tokens) ! pEnd of 0 = last record,  pEnd of -1 means "last but one" = second last etc.
+    pEnd += records(self.tokens)        ! pEnd of 0 = last record,  pEnd of -1 means "last but one" = second last etc.
   end
   if pStart > pEnd then return.
 
   loop x = pEnd to pStart by -1
     self.DeleteTok(x)
   end
+  if ~pRaw then self.PartWords(pStart). ! what stood between the two sides is gone
+
+! ------------------------------------------------------------------------------------
+! One blank in front of the token at pIx when it has none and would run into the word before it.
+! No blank is needed between a bracket and a word - `if clip(s)then` is valid - so when the call
+! becomes a plain name the word after it needs one: `if s then`. Nothing is done where there is
+! a blank or a line break already, or where either side is not a letter, a digit, `_` or `:`.
+! ------------------------------------------------------------------------------------
+VitTokenize.PartWords        Procedure(LONG pIx) !,virtual
+ code
+  if pIx < 2 then return.
+  get(self.tokens, pIx)
+  if errorcode() or self.tokens.tok &= NULL then return.
+  if not self.tokens.strBefore &= NULL then return.
+  case val(self.tokens.tok[1])
+  of 48 to 58 orof 65 to 90 orof 95 orof 97 to 122
+  else
+    return
+  end
+  get(self.tokens, pIx - 1)
+  if errorcode() or self.tokens.tok &= NULL then return.
+  case val(self.tokens.tok[size(self.tokens.tok)])
+  of 48 to 58 orof 65 to 90 orof 95 orof 97 to 122
+    self.SetStrBefore(pIx, ' ')
+  end
+
 ! -----------------------------------------------------------------------------------------------
 VitTokenize.Records              Procedure() !,LONG, virtual
  code
@@ -2884,9 +4595,11 @@ FoldMultiplications routine                               ! includes divisions -
 ! A '/' OR '%' ON THE LEFT OF THE TRIPLE STOPS IT TOO. Multiplication, division and modulus
 ! are ONE level, read left to right, so in  n / 2 * 3  the 2 belongs to the '/' and the value
 ! is  (n / 2) * 3 : folding  2 * 3  gives  n / 6 , a different number. A '*' on the left is
-! safe in front of a '*' or a '/' -  n * 2 * 3  is  n * 6  whichever pair goes first - but NOT
-! in front of a '%':  n * 4 % 3  is  (n * 4) % 3 , which is 0 when n is 3, and folding  4 % 3
-! gives  n * 1 . Anything on the right is safe, because the walk takes the leftmost triple
+! safe in front of a '*' -  n * 2 * 3  is  n * 6  whichever pair goes first - but NOT in front
+! of a '%':  n * 4 % 3  is  (n * 4) % 3 , which is 0 when n is 3, and folding  4 % 3  gives
+! n * 1 . Nor in front of a '/':  n * 6 / 4  computes the whole number n * 6 first, which can
+! pass the largest LONG, and  n * 1.5  does not; a fraction can also come out a hair short of a
+! whole number. Anything on the right is safe, because the walk takes the leftmost triple
 ! first, which is the order the language reads.
 ! Whole expressions go through Clarion's own EVALUATE first, which honours precedence; this
 ! routine only runs when that returned nothing, which is when a variable is present.
@@ -2930,7 +4643,7 @@ adjDiv   long                                             ! a '/' or '%' sits on
       if isMult
         state = 2
         calc.cat(self.tokens.tok,1)
-        isMod = choose(self.tokens.tok = '%')
+        isMod = choose(self.tokens.tok <> '*')
       elsif ~isNumber
         state = 0
       end
@@ -3325,6 +5038,7 @@ x    long,auto
 recA long,auto                                                                         ! the stream's token count before the splice
 e    long,auto                                                                         ! the last token spliced in
  code
+  self.nEdit += 1
   if ~in._DataEnd then return.
   ! 0, or anything past the end, means THE END - this class's convention elsewhere. Clarion's ADD appends
   ! for such a pointer, and the last-to-first splice below would then land the tokens REVERSED; at
@@ -3343,6 +5057,14 @@ e    long,auto                                                                  
     end
   end
   tk.ParseText(in)
+  ! A STRUCTURE WORD THAT OPENED A LEVEL: parsed on its own the text has no CODE in front of it, so a call of a
+  ! procedure of that name - `Report(1)` - reads as a declaration. Where the text goes into code it is parsed as code.
+  loop x = 1 to tk.records()
+    get(tk.tokens, x)
+    if errorcode() then break.
+    if tk.tokens.level <> '+' or tk.tokens.type <> vt:reservedWord or tk.tokens.tok &= NULL then cycle.
+    if instring(' ' & upper(tk.tokens.tok) & ' ', strucNames, 1, 1) then do IntoCode ; break.
+  end
   recA = self.records()
 
   loop x = tk.records() to 1 by -1
@@ -3386,6 +5108,22 @@ e    long,auto                                                                  
       self.DeleteTok(e - 1)
     end
   end
+
+! ---- the text goes in at pPos: when that is in a CODE body it is parsed again, as code
+IntoCode routine
+  loop e = pPos - 1 to 1 by -1
+    get(self.tokens, e)
+    if errorcode() then break.
+    if self.tokens.tok &= NULL or self.tokens.type <> vt:reservedWord then cycle.
+    case upper(self.tokens.tok)
+    of 'CODE' orof 'ROUTINE'
+      tk.startCode = 1
+      break
+    of 'DATA' orof 'PROCEDURE' orof 'FUNCTION' orof 'PROGRAM' orof 'MEMBER'
+      break
+    end
+  end
+  if tk.startCode then tk.ParseText(in).
 
 VitTokenize.GetParms              Procedure(StringTheory pParms,*LONG pStart,*LONG pEnd) !,LONG,virtual
 ! finds next opening bracket and then gets parameters split into pParms line queue - returns number of parameters
@@ -3839,6 +5577,9 @@ inner   long,auto ! length of the text between the quotes
 z       long,auto
 gEnd    long,auto
 gz      long,auto
+gPart   long,auto ! reading a code: 0 before it, 1 in it, 2 after it
+gHex    long,auto ! the code has a letter A to F, so it needs an h at its end
+gList   long,auto ! the group is a list of codes: it may be cut at a comma
 best    long
 bestD   long
 bd      long,auto
@@ -3864,6 +5605,7 @@ bnd     long,auto ! the boundary: last char of the unit just consumed
         loop gz = z + 1 to inner
           if self.Tokens.tok[gz + 1] = '>' then gEnd = gz ; break.
         end
+        if gEnd then do CodeList.
         if gEnd
           ! ---- an escape GROUP is not really atomic. A long one
           !      splits at any of its commas, because two groups concatenate to the same bytes:
@@ -3872,25 +5614,25 @@ bnd     long,auto ! the boundary: last char of the unit just consumed
           !      line stays wide. Offered as a NEGATIVE offset so SplitLongLiteral can tell the
           !      two cut shapes apart: the comma is REPLACED by '>>' ... '<<', not just cut at.
           loop gz = z + 1 to gEnd - 1
-            if self.Tokens.tok[gz + 1] <> ',' or          |
+            if ~gList or self.Tokens.tok[gz + 1] <> ',' or |
                gz < 4 or inner - gz < 4
               cycle
             end
             bd = gz - pWant
             if bd < 0 then bd = -bd.
-            bd += 8                                       ! a plain boundary is tidier - prefer it when close
-            if gz < pWant then bd += 4.                   ! see the LONGER-FIRST note in PickBreak
+            bd += 8                                        ! a plain boundary is tidier - prefer it when close
+            if gz < pWant then bd += 4.                    ! see the LONGER-FIRST note in PickBreak
             if ~best or bd < bestD
               bestD = bd
-              best  = -gz                                 ! NEGATIVE = cut inside an escape group
+              best  = -gz                                  ! NEGATIVE = cut inside an escape group
             end
           end
-          z = gEnd + 1                                    ! then step over the whole group
+          z = gEnd + 1                                     ! then step over the whole group
         else
-          z += 1                                          ! a stray '<' - treat as one character
+          z += 1                                           ! a stray '<' - treat as one character
         end
       end
-    of 123                                                ! '{{'
+    of 123                                                 ! '{{'
       if z + 2 <= inner and self.Tokens.tok[z + 2] = '{{'
         z += 2
       else
@@ -3926,7 +5668,7 @@ bnd     long,auto ! the boundary: last char of the unit just consumed
     ! that does not compile. Keep the one closest to pWant.
     if z > inner then break.
     bnd = z - 1
-    if bnd < 4 or inner - bnd < 4 then cycle.             ! never leave a stub
+    if bnd < 4 or inner - bnd < 4 then cycle.              ! never leave a stub
     bd = bnd - pWant
     if bd < 0 then bd = -bd.
     ! break on a WORD boundary where there is one. The first half ends
@@ -3936,13 +5678,50 @@ bnd     long,auto ! the boundary: last char of the unit just consumed
     ! instead of splitting `text` down the middle. A penalty rather than a hard rule, so a
     ! literal with no spaces at all - a long escape group, a path, a key - can still be cut.
     if self.Tokens.tok[bnd + 1] <> ' ' then bd += 16.
-    if bnd < pWant then bd += 4.                          ! see the LONGER-FIRST note in PickBreak
+    if bnd < pWant then bd += 4.                           ! see the LONGER-FIRST note in PickBreak
     if ~best or bd < bestD
       bestD = bd
-      best  = bnd                                         ! POSITIVE = plain boundary cut
+      best  = bnd                                          ! POSITIVE = plain boundary cut
     end
   end
   return best
+
+! ---- the text from the '<<' at z to the '>' at gEnd: is it a list of character codes? Each code is a number, in
+!      decimal or ending in h or o, with a comma between two of them. A character no code can hold makes it ordinary
+!      text, as in `<<font face="Arial, Helvetica">`: gEnd is set to 0. A group that could be either stays
+!      whole: gList is 0 ----
+CodeList routine
+  gPart = 0
+  gHex  = 0
+  gList = 1
+  loop gz = z + 1 to gEnd - 1
+    case val(self.Tokens.tok[gz + 1])
+    of 48 to 57                                           ! a digit
+      if gPart = 2 then gList = 0.
+      gPart = 1
+    of 32
+      if gPart = 1 then gPart = 2.
+    of 44                                                 ! the comma in front of the next code
+      if ~gPart or gHex then gList = 0.
+      gPart = 0
+      gHex  = 0
+    of 65 to 70 orof 97 to 102                            ! A to F
+      if gPart = 2 then gList = 0.
+      gPart = 1
+      gHex  = 1
+    of 72 orof 104                                        ! the h of a hexadecimal number
+      if gPart <> 1 then gList = 0.
+      gPart = 2
+      gHex  = 0
+    of 79 orof 111                                        ! the o of an octal one
+      if gPart <> 1 then gList = 0.
+      gPart = 2
+    else
+      gEnd = 0
+      exit
+    end
+  end
+  if ~gPart or gHex then gList = 0.
 
 !===============================================================================================
 ! SplitLongLiteral: cut the literal at pTokNumber after pCutAt inner characters, into
@@ -4085,11 +5864,13 @@ sc2         long,auto
 mid         long,auto
 prevW       long,auto
 progress    byte
+sbDep       long          ! how many [ are open: a comma inside one separates no arguments
 lz          long,auto     ! phase 2 - long-literal splitting
 lw          long
 lindW       long          ! the line's indent, as a WIDTH - what SplitLongLiteral is handed
 lsTok       long          ! first token of the STATEMENT lz sits in
 lq3         long,auto     !   and the walk back to find it
+lsSemi      long          !   and of the statement after the nearest ';' in front of lz, 0 = none
 lstart      long
 lcut        long,auto
 sweep       long,auto     ! sweeps of the two phases made so far
@@ -4100,6 +5881,22 @@ picOn       byte          ! inside a @P or @K picture - see PicTrack
 picEnd      string(1)     !   the letter that closes it, in its own case
 picEsc      byte          !   @K only: the next character is a display character
 picHere     byte          !   this token is a piece of a picture
+terms       StringTheory  ! the terminators of the COMPILE and OMIT blocks open here, innermost last
+lit         StringTheory  !   one of them, out of its quotes
+lnTx        StringTheory  ! the text of the physical line in hand - gathered only while a block is open
+lnBad       byte          !   that line holds the terminator of an open block: it is not broken
+tmBad       byte          ! TmTest: the line holds one
+tHit        long          !   and which
+tmSkip      byte          ! inside the directive's own bracket, which the pre-processor does not search
+tmDep       long          !   its depth
+tmNew       long          !   the first block opened on the line in hand, 0 = none: it is searched after its bracket only
+tmFrom      long          !   where its bracket ends in lnTx
+tmHit       byte          ! phase 2: the literal is on a line that holds a terminator
+tq          long,auto
+TlQ         QUEUE,PRE(tl) ! the lines left whole for holding a terminator, by their first and last code token
+a             LONG
+b             LONG
+            END
   code
   if pMaxWidth < 40 then return 0.
   ! Decided once. self.contOp cannot change inside this call and both places that ask sit
@@ -4116,7 +5913,10 @@ picHere     byte          !   this token is a piece of a picture
 ! ---- ONE sweep: phase 1 breaks between tokens, phase 2 cuts a literal that is the whole payload ----
 OnePass routine
   free(lineQ) ; free(cutQ)
+  sbDep = 0
   w = 0 ; dep = 0 ; firstTok = 0 ; indSt.free() ; minAmp = 0
+  terms.freeLines() ; lnTx.free() ; lnBad = 0 ; tmSkip = 0 ; tmDep = 0 ; free(TlQ)
+  tmNew = 0
   loop x = 1 to records(self.tokens)
     get(self.tokens, x)
     if errorcode() then break.
@@ -4132,14 +5932,23 @@ OnePass routine
         ! continuations of this statement go - it is the indent that follows - and a break we add
         ! should join them instead of opening a column of its own two past the statement.
         contInd = 0
-        loop z = 1 to lastNl
-          if self.Tokens.strBefore[z] = '|' then contInd = 1.
+        loop z = 1 to lastNl                                  ! the bar of a continued line is the first thing after its last
+          case val(self.Tokens.strBefore[z])                  !   token: blanks, then the bar
+          of 32  orof 9                                       ! <space> orof <tab>
+          of 124                                              ! '|'
+            contInd = 1
+            break
+          else                                                ! a bar further on stands in a folded OMIT block or in a
+            break                                             !   comment, and continues nothing
+          end
         end
         if contInd
           indSt.free()
           if lastNl < size(self.Tokens.strBefore) then indSt.setValue(self.Tokens.strBefore[lastNl + 1 : size(self.Tokens.strBefore)]).
         end
+        if terms.records() then do TmTrivia.                  ! does the line ending here end an open block?
         do FinishLine
+        get(self.tokens, x)                                   ! FinishLine leaves the buffer on another token: x again
         w = size(self.Tokens.strBefore) - lastNl
         indSt.free()
         if w then indSt.setValue(self.Tokens.strBefore[lastNl + 1 : size(self.Tokens.strBefore)]).
@@ -4155,15 +5964,22 @@ OnePass routine
           indSt.setValue(self.Tokens.strBefore)
         end
         w += size(self.Tokens.strBefore)
+        if terms.records() then lnTx.append(self.Tokens.strBefore).
       end
     end
 
     if self.Tokens.tok &= NULL then cycle.
     if size(self.Tokens.tok) = 1 and self.Tokens.tok = '<10>'
+      if terms.records() then do TmLineEnd.
       do FinishLine
       w = 0 ; indSt.free() ; contInd = 0
       cycle
     end
+    case size(self.Tokens.tok)
+    of 4 orof 7                                                           ! OMIT or COMPILE: a block may open here
+      do TmOpen
+    end
+    if terms.records() then do TmTok.
 
     if ~firstTok then firstTok = x.
     tk1 = self.Tokens.tok[1]
@@ -4172,9 +5988,11 @@ OnePass routine
     if picOn then picHere = 1.
     if picHere then tk1 = ' '.
     if size(self.Tokens.tok) = 1 and tk1 = '(' then dep += 1.
+    if size(self.Tokens.tok) = 1 and tk1 = '[' then sbDep += 1.
+    if size(self.Tokens.tok) = 1 and tk1 = ']' and sbDep then sbDep -= 1.
     w += size(self.Tokens.tok)
     if size(self.Tokens.tok) = 1 and tk1 = '(' and dep >= 1 and dep <= 32
-      opW[dep] = w                                        ! this '(' sits in column w, so its first argument starts at w + 1
+      opW[dep] = w                                                        ! this '(' sits in column w, so its first argument starts at w + 1
     end
 
     clear(lineQ)
@@ -4182,12 +6000,12 @@ OnePass routine
     lq:endW  = w
     lq:kind  = 0
     lq:used  = 0
-    if picHere                                            ! a piece of a picture - see PicTrack
+    if picHere                                                            ! a piece of a picture - see PicTrack
     elsif size(self.Tokens.tok) = 1
       case val(tk1)
-      of 44                                               ! <comma>
-        if dep = 1 then lq:kind = 1.                      ! outermost call's argument separator
-      of 38                                               ! '&'
+      of 44                                                               ! <comma>
+        if dep = 1 and ~sbDep then lq:kind = 1.                           ! outermost call's argument separator
+      of 38                                                               ! '&'
         ! A CONCATENATION, OR THE MARKER OF A REFERENCE TYPE? `label &StringTheory,PRIVATE` and
         ! the `),&StringTheory` return type of a prototype carry the same single-char token, and
         ! a break after that one would part the type from its ampersand across a continuation.
@@ -4196,12 +6014,12 @@ OnePass routine
         ! sets the shallowest depth the line's candidates are held to.
         get(self.tokens, x + 1)
         if ~errorcode() and not self.Tokens.strBefore &= NULL
-          lq:kind = 2                                     ! depth decided AFTER the line is known - see FinishLine
+          lq:kind = 2                                                     ! depth decided AFTER the line is known - see FinishLine
           if ~minAmp or dep < minAmp then minAmp = dep.
         end
         get(self.tokens, x)
-      of 40                                               ! '('
-        if dep = 1 then lq:kind = 3.                      ! the opening paren of the outermost call
+      of 40                                                               ! '('
+        if dep = 1 then lq:kind = 3.                                      ! the opening paren of the outermost call
       end
     else
       ! AND / OR are the natural place to wrap a long condition, and a parser is
@@ -4221,9 +6039,10 @@ OnePass routine
     if size(self.Tokens.tok) = 1 and tk1 = ')' then dep -= 1.
     lq:depth = dep
     lq:openW = 0
-    if dep >= 1 and dep <= 32 then lq:openW = opW[dep].       ! the bracket a break HERE would be inside
+    if dep >= 1 and dep <= 32 then lq:openW = opW[dep].                   ! the bracket a break HERE would be inside
     add(lineQ)
   end
+  if terms.records() then do TmLineEnd.
   do FinishLine
   free(lineQ) ; free(cutQ)
 
@@ -4235,7 +6054,12 @@ OnePass routine
   !      the cut, so going back to front leaves the not-yet-visited part of the queue untouched.
   !      Same reason the delete loops elsewhere in this file iterate backwards.
   loop lz = records(self.tokens) to 1 by -1
-    do LitLineWidth                                           ! lz -> lw (line width), lind (its indent), lstart (first token)
+    get(self.tokens, lz)                                                  ! only a literal of 24 characters or more is cut below, so any other token is passed over
+    if errorcode() then cycle.                                            !   before its line is measured
+    if self.Tokens.tok &= NULL then cycle.
+    if self.Tokens.type <> vt:literal then cycle.
+    if size(self.Tokens.tok) < 24 then cycle.
+    do LitLineWidth                                                       ! lz -> lw (line width), lind (its indent), lstart (first token)
     if lw <= pMaxWidth then cycle.
     ! the '?' refusal has to be HERE as well. Phase 1 declining to break a '?'
     ! line just hands it to this phase, which cuts the literal instead and produces the
@@ -4244,9 +6068,10 @@ OnePass routine
       get(self.tokens, lstart)
       if ~errorcode() and not self.Tokens.tok &= NULL
         if size(self.Tokens.tok) = 1 and self.Tokens.tok[1] = '?' then cycle.
+        if self.roOn and ~self.Editable(lstart, lz) then cycle.           ! --generated, --txa=: a generated line is not cut
         ! *** A PRE-PROCESSOR DIRECTIVE'S STRING IS NOT AN EXPRESSION. ***
         ! Cutting a literal joins the halves with '&', and Clarion's pre-processor does
-        ! not evaluate that. Measured against the compiler (TestData\eqprobe2.clw):
+        ! not evaluate that. Measured against the compiler:
         !     INCLUDE('EQUA' & 'TES.CLW')
         !     error : cif$fileopen EQUA.CLW The system cannot find the path specified
         ! It takes the FIRST literal and discards the rest WITHOUT A WORD - so the
@@ -4256,9 +6081,9 @@ OnePass routine
         ! The compiler proper evaluates it perfectly well, so the refusal is exactly
         ! this narrow. EQUATE values, STRING initial values, NAME() and DRIVER()
         ! attributes are all safe to cut - DRIVER('TOP' & 'SPEED') reaches the linker
-        ! as TOPSPEED (TestData\eqprobe3.clw). And only the CUT is refused: a '|'
+        ! as TOPSPEED. And only the CUT is refused: a '|'
         ! continuation on a directive line is legal, so phase 1 may still break one
-        ! (TestData\eqprobe4.clw).
+        ! on such a line.
         !
         ! OMIT / COMPILE / SECTION are refused on the MECHANISM rather than on a
         ! measurement - the same pre-processor reads them, ahead of the expression
@@ -4276,7 +6101,10 @@ OnePass routine
     ! never produces one, whether the author wrote it or phase 1 did.
     ! The '?' refusal above stays on the physical line, because that marker really does
     ! belong to the line rather than to the statement.
+    ! A directive after a ';' on the line is a directive too, to the pre-processor as to the
+    ! compiler: the statement after the nearest ';' in front of the literal is asked as well.
     lsTok = 0
+    lsSemi = 0
     loop lq3 = lz to 1 by -1
       get(self.tokens, lq3)
       if errorcode() then break.
@@ -4284,11 +6112,23 @@ OnePass routine
         lsTok = lq3 + 1
         break
       end
+      if ~lsSemi and not self.Tokens.tok &= NULL and size(self.Tokens.tok) = 1 and self.Tokens.tok = ';' then lsSemi = lq3 + 1.
       lsTok = lq3
     end
     if lsTok
       get(self.tokens, lsTok)
       if ~errorcode() and not self.Tokens.tok &= NULL
+        if inlist(upper(self.Tokens.tok), 'MODULE', 'MEMBER', 'PRAGMA') then cycle.
+        case upper(self.Tokens.tok)
+        of 'INCLUDE' orof 'OMIT' orof 'COMPILE' orof 'SECTION'
+          cycle
+        end
+      end
+    end
+    if lsSemi
+      get(self.tokens, lsSemi)
+      if ~errorcode() and not self.Tokens.tok &= NULL
+        if inlist(upper(self.Tokens.tok), 'MODULE', 'MEMBER', 'PRAGMA') then cycle.
         case upper(self.Tokens.tok)
         of 'INCLUDE' orof 'OMIT' orof 'COMPILE' orof 'SECTION'
           cycle
@@ -4300,13 +6140,38 @@ OnePass routine
     if self.Tokens.tok &= NULL then cycle.
     if self.Tokens.type <> vt:literal then cycle.
     if size(self.Tokens.tok) < 24 then cycle.             ! not the reason the line is wide
+    if records(TlQ)                                       ! a line that ends an open COMPILE or OMIT block: cutting the
+      tmHit = 0                                           !   literal could cut its terminator in two
+      loop tq = 1 to records(TlQ)
+        get(TlQ, tq)
+        if lz >= tl:a and lz <= tl:b then tmHit = 1 ; break.
+      end
+      if tmHit then cycle.
+    end
+    do LitWhole
+    if tmHit then cycle.
+    get(self.tokens, lz)
     ! aim at the middle of the INNER text - the quotes are not part of it, and
     ! LitSafeCut measures its offsets from inside them
     lcut = (size(self.Tokens.tok) - 2) / 2
     lcut = self.LitSafeCut(lz, lcut)
-    if ~lcut then cycle.                                  ! nowhere safe - leave the line wide
+    if ~lcut then cycle.                                                  ! nowhere safe - leave the line wide
+    do LitColumn
     if self.SplitLongLiteral(lz, lcut, lindW) then split += 1.
   end
+
+! ---- a row that goes on with a concatenation - an '&' ends the row above it or opens it - keeps its
+!      column: SplitLongLiteral puts the second piece two past the indent it is given ----
+LitColumn routine
+  if lindW < 2 or lstart < 2 then exit.
+  get(self.tokens, lstart)
+  if errorcode() or self.Tokens.tok &= NULL then exit.
+  if self.Tokens.tok <> '&'
+    get(self.tokens, lstart - 1)
+    if errorcode() or self.Tokens.tok &= NULL then exit.
+    if self.Tokens.tok <> '&' then exit.
+  end
+  lindW -= 2
 
 ! ---- width of the physical line token lz sits on, and that line's indent ----
 LitLineWidth routine
@@ -4367,9 +6232,56 @@ lnl  long,auto
   lw += lindW                                               ! THE INDENT IS PART OF THE LINE. clip() of an all-spaces indent is empty, so measured that
                                                             !   way it adds nothing, and a line pushed over the limit by its indent alone stays whole.
 
+! ---- sets tmHit when the literal at lz must stay whole. Cut in two it is joined by an '&', and
+!      + - * / % ^ bind tighter than that: beside one of them, one piece alone
+!      would be its operand ----
+LitWhole routine
+  tmHit = 0
+  get(self.tokens, lz + 1)
+  if ~errorcode() and not self.Tokens.tok &= NULL
+    if inlist(self.Tokens.tok, '+', '-', '*', '/', '%', '^') then tmHit = 1 ; exit.
+  end
+  if lz < 2 then exit.
+  get(self.tokens, lz - 1)
+  if ~errorcode() and not self.Tokens.tok &= NULL
+    if inlist(self.Tokens.tok, '+', '-', '*', '/', '%', '^') then tmHit = 1 ; exit.
+  end
+
 ! ---- the line just ended: cut it until every piece fits, or nothing more helps ----
 FinishLine routine
+  ! A LINE THAT ENDS AN OPEN COMPILE OR OMIT BLOCK STAYS WHOLE. The pre-processor ends the block
+  ! at the first physical line that holds its terminator, byte for byte - in code, in a literal or
+  ! in a comment. Broken in two, the block would end at the first row and the second would be
+  ! compiled in builds that leave the block out. Phase 2 does not cut its literal either.
+  if lnBad
+    if records(lineQ)
+      get(lineQ, 1)
+      tl:a = lq:tokIx
+      get(lineQ, records(lineQ))
+      tl:b = lq:tokIx
+      add(TlQ)
+    end
+    do ResetLine
+    exit
+  end
   if ~records(lineQ) then do ResetLine ; exit.
+  ! A .TXA LINE MOVED OUT OF COLUMN 1 STAYS WHOLE: it ends with its shift mark, which the restore needs on every
+  ! row it gives back to column 1 - broken, the first row would come back in column 2. Phase 2 does not cut it either.
+  if self.isTxa
+    get(lineQ, records(lineQ))
+    get(self.tokens, lq:tokIx + 1)
+    if ~errorcode() and not self.Tokens.strBefore &= NULL and size(self.Tokens.strBefore) >= 2
+      if self.Tokens.strBefore[size(self.Tokens.strBefore) - 1 : size(self.Tokens.strBefore)] = '!<3>'
+        get(lineQ, 1)
+        tl:a = lq:tokIx
+        get(lineQ, records(lineQ))
+        tl:b = lq:tokIx
+        add(TlQ)
+        do ResetLine
+        exit
+      end
+    end
+  end
   get(lineQ, records(lineQ))
   if lq:endW <= pMaxWidth then do ResetLine ; exit.
   ! NEVER SPLIT A LINE THAT BEGINS WITH '?'. The marker belongs to the PHYSICAL
@@ -4387,6 +6299,11 @@ FinishLine routine
     if ~errorcode() and not self.Tokens.tok &= NULL
       if size(self.Tokens.tok) = 1 and self.Tokens.tok[1] = '?' then do ResetLine ; exit.
     end
+  end
+  ! --generated: A GENERATED LINE IS NOT SPLIT. It is a wall: only a line of an embed is broken.
+  if self.roOn and firstTok
+    get(lineQ, records(lineQ))
+    if ~self.Editable(firstTok, lq:tokIx) then do ResetLine ; exit.
   end
 
   ! an '&' is a candidate only at the SHALLOWEST depth it reaches on this line.
@@ -4532,6 +6449,12 @@ ApplyBreak routine
     prevW = lq:endW
     get(lineQ, best)
   end
+  ! A ROW NEVER OPENS IN COLUMN 1 WITH A NAME OR A TYPE WORD: the compiler reads it as a label. A
+  ! statement in column 1 has no indent to give the row, so it takes the two blanks - unless the
+  ! front form puts the operator first, under the statement as the author asked.
+  if sb._DataEnd = 4 and ~(frontOp and lq:kind = 2)
+    sb.append('  ')
+  end
   get(self.tokens, z)
   if ~errorcode()
     if self.Tokens.strBefore &= NULL
@@ -4550,7 +6473,7 @@ ApplyBreak routine
           cz += 1
         end
         if cz > size(self.Tokens.strBefore)
-          self.SetStrBefore(z, sb.getValue()) ! all spaces - the indent replaces it
+          self.SetStrBefore(z, sb.getValue())       ! all spaces - the indent replaces it
         else
           self.SetStrBefore(z, sb.getValue() & self.Tokens.strBefore[cz : size(self.Tokens.strBefore)])
         end
@@ -4612,9 +6535,122 @@ ResetLine routine
   free(cutQ)
   firstTok = 0
   dep = 0
+  sbDep = 0
   minAmp = 0
   picOn = 0
   picEsc = 0
+  lnBad = 0
+
+! ---- the token at x spells OMIT or COMPILE. When it starts its statement and a bracket and a
+!      literal follow, it is the directive, and the block it opens ends at the first line after its
+!      bracket that holds that literal's text byte for byte. The buffer is left on x. ----
+TmOpen routine
+  data
+toBeg  byte,auto
+  code
+  case upper(self.Tokens.tok)
+  of 'OMIT' orof 'COMPILE'
+    toBeg = self.Tokens.firstOnLine
+  else
+    exit
+  end
+  if ~toBeg and x > 1
+    get(self.tokens, x - 1)
+    if ~errorcode() and not self.Tokens.tok &= NULL
+      if self.Tokens.tok = ';' then toBeg = 1.
+    end
+  end
+  if toBeg
+    get(self.tokens, x + 1)
+    if ~errorcode() and not self.Tokens.tok &= NULL and self.Tokens.tok = '('
+      get(self.tokens, x + 2)
+      if ~errorcode() and not self.Tokens.tok &= NULL and size(self.Tokens.tok) >= 3 and self.Tokens.tok[1] = ''''
+        lit.setValue(self.Tokens.tok)
+        lit.unquote('''')
+        lit.replace('''''', '''')
+        lit.replace('<<<<', '<<')
+        lit.replace('{{{{', '{{')
+        if lit._DataEnd
+          if ~terms.records() then lnTx.free().
+          if ~tmNew then tmNew = terms.records() + 1.
+          tmFrom = 2147483647
+          terms.addLine(lit.getValue())
+          tmSkip = 1 ! the directive's bracket is not searched for its own block
+          tmDep = 0
+        end
+      end
+    end
+  end
+  get(self.tokens, x)
+
+! ---- a token of the line in hand, while a block is open: its text is part of the line ----
+TmTok routine
+  if tmSkip
+    ! the blocks open before the line are searched in its bracket too
+    if tmNew then lnTx.append(self.Tokens.tok).
+    if size(self.Tokens.tok) = 1
+      case val(self.Tokens.tok[1])
+      of 40 ! '('
+        tmDep += 1
+      of 41 ! ')'
+        tmDep -= 1
+        if tmDep <= 0
+          tmSkip = 0
+          tmFrom = lnTx._DataEnd + 1
+        end
+      end
+    end
+    exit
+  end
+  lnTx.append(self.Tokens.tok)
+
+! ---- the token at x has line ends in its trivia: the piece before the first ends the line in
+!      hand, and each piece after it is a whole line folded there. Each is searched; lnTx is left
+!      holding the indent of the line that starts at x. ----
+TmTrivia routine
+  data
+tmA  long,auto
+tmB  long,auto
+  code
+  tmA = 1
+  loop
+    tmB = indSt.findByte(10, tmA,, self.Tokens.strBefore) ! <line feed>
+    if ~tmB then break.
+    if tmB > tmA then lnTx.append(self.Tokens.strBefore[tmA : tmB - 1]).
+    if terms.records()
+      do TmTest
+      if tmA = 1 and tmBad then lnBad = 1.                ! the line FinishLine is about to take
+    end
+    tmNew = 0
+    lnTx.free()
+    tmA = tmB + 1
+  end
+  if lastNl < size(self.Tokens.strBefore) then lnTx.setValue(self.Tokens.strBefore[lastNl + 1 : size(self.Tokens.strBefore)]).
+
+! ---- the line in hand ends at an EOL token, or at the end of the file ----
+TmLineEnd routine
+  do TmTest
+  if tmBad then lnBad = 1.
+  lnTx.free()
+  tmNew = 0
+
+! ---- sets tmBad: lnTx, a whole line, holds the terminator of an open block - the outermost that
+!      matches, as WrapComments takes it. That block ends here, and each block inside it whose own
+!      terminator the line holds too; the others stay open, as TermFold leaves them. ----
+TmTest routine
+  data
+tmZ  long,auto
+  code
+  tmBad = 0
+  loop tHit = 1 to terms.records()
+    if lnTx.findChars(terms.getLine(tHit), choose(tmNew > 0 and tHit >= tmNew, tmFrom, 1)) then tmBad = 1 ; break.
+  end
+  if tmBad
+    loop tmZ = terms.records() to tHit + 1 by -1
+      if lnTx.findChars(terms.getLine(tmZ), choose(tmNew > 0 and tmZ >= tmNew, tmFrom, 1)) then terms.deleteLine(tmZ).
+    end
+    terms.deleteLine(tHit)
+  end
 
 ! ---- A PICTURE IS ONE WORD TO THE COMPILER, but the tokenizer hands a delimited one over in
 !      pieces:  @P<#,###P  arrives as  @P < # , ###P . Its comma would be an argument comma to
@@ -4701,6 +6737,13 @@ lastCode  long         ! where the code of the row that anchors the comment fiel
 bad       byte,auto
 changed   long
 svPtr     long,auto
+terms     StringTheory ! the terminators of the COMPILE and OMIT blocks opened above and not yet seen to end, innermost last
+lit       StringTheory ! one terminator, out of its quotes
+tHit      long,auto    ! which of them a row holds
+wReg      long         ! --generated: the region of the row that anchors the comment
+wDbg      byte         ! the walk is on a debug line, a '?' in column 1: passed by, as if it were not there
+shf       byte,auto    ! .txa: the anchor line was moved out of column 1 and ends with the shift mark
+cCol      long,auto    !   the comment's real column, for the width: one left of mCol when it was
   code
   if pWidth < 20 then return 0.
   svPtr = pointer(self.tokens)
@@ -4721,12 +6764,18 @@ svPtr     long,auto
         col += size(self.Tokens.strBefore)
       end
     end
+    if lastNl and terms.records() then do FoldedTerm.                             ! whole lines folded in front of this token: one of them may end a block
     if self.Tokens.tok &= NULL
       x += 1
       cycle
     end
+    if self.Tokens.firstOnLine then wDbg = self.IsDebugMark(x, col).
     if not (size(self.Tokens.tok) = 1 and self.Tokens.tok = '<10>')
       col += size(self.Tokens.tok)
+      case size(self.Tokens.tok)
+      of 4 orof 7                                                                 ! OMIT or COMPILE: a block may open here
+        do TermOpen
+      end
       x += 1
       cycle
     end
@@ -4739,25 +6788,38 @@ svPtr     long,auto
     ! one with a single space after its marker is a comment of its own and wraps on its own.
     ! A whole-line row that follows no code is a banner: a column-1 row is left alone.
     if self.Tokens.strBefore &= NULL or lastNl
-      lastCode = 0
+      if ~wDbg then lastCode = 0.
       x += 1
       cycle
     end
     st.setValue(self.Tokens.strBefore)
     k = 0
     loop p = 1 to st._DataEnd
-      if st.valuePtr[p] = '|' then break.                                         ! a continuation bar - not a plain comment
+      if st.valuePtr[p] = '|' then break.                                            ! a continuation bar - not a plain comment
       if st.valuePtr[p] = '!'
         k = p
         break
       end
     end
     if ~k
-      lastCode = 0
+      if ~wDbg then lastCode = 0.
       x += 1
       cycle
     end
     mCol = sCol + k - 1
+    if terms.records()
+      do HoldsTerm
+      if bad                                                                      ! the row ends an open COMPILE or OMIT block: it stays byte for byte
+        do EndTerm                                                                ! that block ends with this line, and each block inside it whose terminator is on it
+        lastCode = 0
+        x += 1
+        cycle
+      end
+    end
+    if wDbg                                                                       ! a comment on a debug line is neither cut nor joined: a row
+      x += 1                                                                      !   written under it would have no '?' of its own
+      cycle
+    end
     if self.Tokens.firstOnLine
       ! a whole-line row: a banner or a margin comment ends the field; a continuation is
       ! taken up by its anchor; anything else is an anchor of its own
@@ -4778,7 +6840,7 @@ svPtr     long,auto
       if st.valuePtr[p] <> ' ' then break.
       pre += 1
     end
-    if k + pre > st._DataEnd                                                      ! a bare marker with nothing after it
+    if k + pre > st._DataEnd                                                         ! a bare marker with nothing after it
       x += 1
       cycle
     end
@@ -4790,16 +6852,49 @@ svPtr     long,auto
     wt.clip()
     oldAll.setValue(st.valuePtr[k : st._DataEnd])
     oldAll.clip()
+    ! A .txa CODE LINE MOVED OUT OF COLUMN 1 ends with the shift mark, after its comment. The mark is no
+    ! text of the comment: it comes off here, as off each row under it (moved with it), and each row
+    ! written gets it back
+    shf = 0
+    if self.isTxa and wt.endsWith('!<3>')
+      shf = 1
+      wt.setLength(wt._DataEnd - 2)
+      wt.clip()
+      oldAll.setLength(oldAll._DataEnd - 2)
+      oldAll.clip()
+      if ~wt._DataEnd
+        x += 1
+        cycle
+      end
+    end
+    cCol = mCol - shf
+    if self.roOn                                                                       ! --generated: A COMMENT ON A GENERATED LINE IS A WALL - it is
+      wReg = self.RoRegOf(x)                                                           !   neither cut nor joined
+      if wReg > 0                                                                      ! --txa=: nor is one on a declaration of the
+        get(self.roRegs, wReg)                                                         !   Data pad or a control - what the .txa takes
+        if errorcode() or self.roRegs.rKind <> vt:regEmbed then wReg = 0.              !   back of it has no comment, so it is left
+      end
+      get(self.tokens, x)
+      if wReg <= 0
+        x += 1
+        cycle
+      end
+    end
     ! ---- the continuation rows under it: '<10>' tokens whose whole row is a comment at mCol
     nPass = 0
-    loop j = x + 1 to choose(~self.cmtSplitOnly, records(self.tokens), 0)         ! --cmtsplit=: no continuation row is gathered, so nothing is joined
+    loop j = x + 1 to choose(~self.cmtSplitOnly, records(self.tokens), 0)              ! --cmtsplit=: no continuation row is gathered, so nothing is joined
       get(self.tokens, j)
       if errorcode() then break.
       if self.Tokens.tok &= NULL then break.
       if not (size(self.Tokens.tok) = 1 and self.Tokens.tok = '<10>') then break.
       if ~self.Tokens.firstOnLine or self.Tokens.strBefore &= NULL then break.
       st.setValue(self.Tokens.strBefore)
-      if st._DataEnd < mCol + 3 then break.                                       ! room for the marker, two spaces and a character
+      if terms.records()
+        do HoldsTerm
+        if bad then break.                                                             ! a row that ends an open block is never joined to the row above
+      end
+      if shf and st.endsWith('!<3>') then st.setLength(st._DataEnd - 2) ; st.clip().   ! a row moved with its anchor
+      if st._DataEnd < mCol + 3 then break.                                            ! room for the marker, two spaces and a character
       if st.valuePtr[mCol] <> '!' then break.
       bad = 0
       loop p = 1 to mCol - 1
@@ -4809,10 +6904,14 @@ svPtr     long,auto
         end
       end
       if bad then break.
-      if st.valuePtr[mCol + 1] <> ' ' or st.valuePtr[mCol + 2] <> ' ' then break. ! text must be indented
+      if st.valuePtr[mCol + 1] <> ' ' or st.valuePtr[mCol + 2] <> ' ' then break.      ! text must be indented
       row.setValue(st.valuePtr[mCol + 1 : st._DataEnd])
       row.trim()
-      if ~row._DataEnd then break.                                                ! a blank '!' row is a paragraph break
+      if ~row._DataEnd then break.                                                     ! a blank '!' row is a paragraph break
+      if self.roOn                                                                     ! --generated: a row of another region, or a generated one,
+        if self.RoRegOf(j) <> wReg then break.                                         !   is never joined to it
+        get(self.tokens, j)
+      end
       do Refused
       if bad then break.
       wt.append(' ' & row.getValue())
@@ -4822,9 +6921,9 @@ svPtr     long,auto
     ! ---- the reflow ----------------------------------------------------------------------
     newAll.free()
     nNew = 0
-    room = pWidth - (mCol - 1) - pre
+    room = pWidth - (cCol - 1) - pre
     if room < 1 then room = 1.
-    roomC = pWidth - (mCol - 1) - 4
+    roomC = pWidth - (cCol - 1) - 4
     if roomC < 1 then roomC = 1.
     loop
       cut = 0
@@ -4837,7 +6936,7 @@ svPtr     long,auto
         if nRows < 2 then nRows = 2.
         target = int((wt._DataEnd + nRows - 1) / nRows)
         best = 0 ; bestSc = -1
-        loop p = 2 to room + 1                                                    ! a space at p cuts a first row of p - 1
+        loop p = 2 to room + 1                                                       ! a space at p cuts a first row of p - 1
           if wt.valuePtr[p] <> ' ' then cycle.
           sc = p - 1 - target
           if sc < 0 then sc = -sc.
@@ -4848,7 +6947,7 @@ svPtr     long,auto
           end
         end
         cut = best
-        if ~cut then cut = wt.findByte(32, room + 2).                             ! no space fits: the first after, the word stays whole
+        if ~cut then cut = wt.findByte(32, room + 2).                             ! no space fits: the first after, the word stays whole  ! <space>
         ! never cut so that the remainder starts with something the join would refuse - a
         ! bullet, a number, a `name = value` entry - or the second run would not re-join what
         ! the first split, and the split would never settle. Move on to the next space.
@@ -4857,7 +6956,7 @@ svPtr     long,auto
           row.trim()
           do Refused
           if ~bad then break.
-          p = wt.findByte(32, cut + 1)
+          p = wt.findByte(32, cut + 1)                                            ! <space>
           if ~p then break.
           cut = p
         end
@@ -4879,11 +6978,19 @@ svPtr     long,auto
       x += 1 + nPass
       cycle
     end
+    if terms.records()
+      st.setValue(newAll)
+      do HoldsTerm
+      if bad                                                                         ! joined or cut, the rows would spell a terminator that none of them holds: they stay
+        x += 1 + nPass
+        cycle
+      end
+    end
     newAll.split('<13,10>')
-    self.SetStrBefore(x, gap.getValue() & newAll.getLine(1))
+    self.SetStrBefore(x, gap.getValue() & newAll.getLine(1) & choose(~shf, '', '!<3>'))
     if nPass then self.DeleteToks(x + 1, x + nPass).
     loop p = 2 to newAll.records()
-      self.AddTok(x + p - 1, '<10>', all(' ', mCol - 1) & newAll.getLine(p))
+      self.AddTok(x + p - 1, '<10>', all(' ', mCol - 1) & newAll.getLine(p) & choose(~shf, '', '!<3>'))
     end
     changed += 1
     x += newAll.records()
@@ -4923,6 +7030,147 @@ rfP  long,auto
     rfP += 1
   end
   if rfP < row._DataEnd and row.valuePtr[rfP] = '=' and row.valuePtr[rfP + 1] = ' ' then bad = 1.
+
+! ---- the token at x spells OMIT or COMPILE. When it starts its statement and a bracket and a
+!      literal follow, it is the directive, and the block it opens ends at the first line that
+!      holds that literal's text byte for byte - very often inside a comment, so that the line
+!      itself compiles. The text is remembered until a line that holds it is met. ----
+TermOpen routine
+  data
+toBeg  byte,auto
+  code
+  case upper(self.Tokens.tok)
+  of 'OMIT' orof 'COMPILE'
+    toBeg = self.Tokens.firstOnLine
+  else
+    exit
+  end
+  if ~toBeg and x > 1
+    get(self.tokens, x - 1)
+    if ~errorcode() and not self.Tokens.tok &= NULL
+      if self.Tokens.tok = ';' then toBeg = 1.
+    end
+  end
+  if ~toBeg then exit.
+  get(self.tokens, x + 1)
+  if errorcode() or self.Tokens.tok &= NULL then exit.
+  if self.Tokens.tok <> '(' then exit.
+  get(self.tokens, x + 2)
+  if errorcode() or self.Tokens.tok &= NULL then exit.
+  if size(self.Tokens.tok) < 3 or self.Tokens.tok[1] <> '''' then exit.
+  lit.setValue(self.Tokens.tok)
+  lit.unquote('''')
+  lit.replace('''''', '''')
+  lit.replace('<<<<', '<<')
+  lit.replace('{{{{', '{{')
+  if lit._DataEnd then terms.addLine(lit.getValue()).
+
+! ---- sets bad: the text in `st` holds the terminator of a block that is open, and tHit is which
+!      one - the outermost that matches, as the pre-processor takes it while it compiles every
+!      open block. A byte-for-byte search, blanks included.
+HoldsTerm routine
+  bad = 0
+  loop tHit = 1 to terms.records()
+    if st.findChars(terms.getLine(tHit)) then bad = 1 ; break.
+  end
+
+! ---- the text in `st` ends block tHit, and each block inside it whose own terminator it holds
+!      too. The others stay open: a build that leaves one out reads nothing in it but its own
+!      terminator ----
+EndTerm routine
+  data
+etZ  long,auto
+  code
+  loop etZ = terms.records() to tHit + 1 by -1
+    if st.findChars(terms.getLine(etZ)) then terms.deleteLine(etZ).
+  end
+  terms.deleteLine(tHit)
+
+! ---- whole lines folded in front of the token at x: a line that ended a block with its
+!      terminator in front of any comment, or a plain OMIT block. A line that holds the terminator
+!      of an open block ends it as EndTerm says - except inside a plain OMIT's text, where only the
+!      OMIT's own terminator is read. A first piece that is the rest of a continued line, after its
+!      bar, is no line of its own and is left out. ----
+FoldedTerm routine
+  data
+ftZ   long,auto
+ftP   long,auto
+ftE   long,auto
+ftM   long,auto
+ftAll StringTheory ! the folded lines; #ok lint-routine-data-built - the routine is not done often enough for this to be worth moving
+ftOm  StringTheory ! the terminator of the plain OMIT whose text is being passed over; empty = none; #ok lint-routine-data-built - the routine is not done often enough for this to be worth moving
+  code
+  ftAll.setValue(self.Tokens.strBefore[1 : lastNl])
+  loop ftZ = 1 to lastNl
+    case val(ftAll.valuePtr[ftZ])
+    of 32  orof 9                                        ! <space> orof <tab>
+    of 124                                               ! '|'
+      ftAll.removeFromPosition(1, ftAll.findByte(10, 1)) ! <line feed>
+      break
+    else
+      break
+    end
+  end
+  ftP = 1
+  loop while ftP <= ftAll._DataEnd and terms.records()
+    ftE = ftAll.findByte(10, ftP)                        ! <line feed>
+    if ~ftE then ftE = ftAll._DataEnd + 1.
+    if ftE > ftP
+      st.setValue(ftAll.valuePtr[ftP : ftE - 1])
+      if ftOm._DataEnd
+        if st.findChars(ftOm.getValue()) then ftOm.free().
+      else
+        loop
+          do HoldsTerm
+          if ~bad then break.
+          do EndTerm
+        end
+        loop 1 times                                     ! a plain OMIT opens here: OMIT('t'), t not again on the line
+          ftM = 1
+          loop while ftM <= st._DataEnd and (st.valuePtr[ftM] = ' ' or st.valuePtr[ftM] = '<9>')
+            ftM += 1
+          end
+          if ftM + 5 > st._DataEnd then break.
+          if upper(st.valuePtr[ftM : ftM + 3]) <> 'OMIT' then break.
+          ftM += 4
+          loop while ftM <= st._DataEnd and (st.valuePtr[ftM] = ' ' or st.valuePtr[ftM] = '<9>')
+            ftM += 1
+          end
+          if ftM > st._DataEnd or st.valuePtr[ftM] <> '(' then break.
+          ftM += 1
+          loop while ftM <= st._DataEnd and (st.valuePtr[ftM] = ' ' or st.valuePtr[ftM] = '<9>')
+            ftM += 1
+          end
+          if ftM > st._DataEnd or st.valuePtr[ftM] <> '''' then break.
+          loop
+            ftM += 1
+            if ftM > st._DataEnd then ftOm.free() ; break.
+            if st.valuePtr[ftM] = ''''
+              if ftM < st._DataEnd and st.valuePtr[ftM + 1] = ''''
+                ftM += 1
+              else
+                break
+              end
+            end
+            ftOm.append(st.valuePtr[ftM])
+          end
+          if ftM > st._DataEnd then break.
+          ftM += 1
+          loop while ftM <= st._DataEnd and (st.valuePtr[ftM] = ' ' or st.valuePtr[ftM] = '<9>')
+            ftM += 1
+          end
+          if ftM > st._DataEnd or st.valuePtr[ftM] <> ')' or ~ftOm._DataEnd
+            ftOm.free()
+            break
+          end
+          if ftM < st._DataEnd
+            if st.findChars(ftOm.getValue(), ftM + 1) then ftOm.free().
+          end
+        end
+      end
+    end
+    ftP = ftE + 1
+  end
 
 !===============================================================================================
 ! strip trailing spaces and tabs from every line. AlignComments does not do this: it splits
@@ -4968,6 +7216,10 @@ mk       long,auto
     get(self.tokens, x)
     if errorcode() then break.
     if self.Tokens.strBefore &= NULL then cycle. ! no trivia on this token at all
+    if self.roOn                                 ! --generated: trivia on a generated line is a wall - left exactly as it is
+      if self.RoTriviaRO(x) then cycle.
+      get(self.tokens, x)
+    end
     stBefore.setValue(self.Tokens.strBefore)
     oldLen = stBefore._dataEnd
     ! (a) whitespace sitting immediately before an EMBEDDED line ending. Only two paths put a
@@ -5002,14 +7254,14 @@ mk       long,auto
       ! A .txa MARKER on the line. A code line moved out of column 1 ENDS with its shift mark, so
       ! its own trailing blanks sit just before the mark: they go, as they would in a .clw. A
       ! template line commented out behind a marker is put back exactly, its blanks included.
-      if ~keepTail and stBefore._DataEnd >= 2 and stBefore.endsWith('!<251>')
+      if self.isTxa and ~keepTail and stBefore._DataEnd >= 2 and stBefore.endsWith('!<3>')
         stBefore.setLength(stBefore._DataEnd - 2)
         stBefore.clip('<32,9>')
-        stBefore.append('!<251>')
+        stBefore.append('!<3>')
         keepTail = 1
       end
-      if ~keepTail
-        loop mk = 250 to 255
+      if self.isTxa and ~keepTail
+        loop mk = 2 to 6
           if stBefore.findChars('!' & chr(mk)) then keepTail = 1 ; break.
         end
       end
@@ -5028,8 +7280,8 @@ mk       long,auto
 !      terminator - and the last piece, the indent in front of the token, is left as it is. ----
 ClipKeepTerms routine
   data
-ckLn  stringTheory
-ckOut stringTheory
+ckLn  stringTheory ! #ok lint-routine-data-built - the routine is not done often enough for this to be worth moving
+ckOut stringTheory ! #ok lint-routine-data-built - the routine is not done often enough for this to be worth moving
 ckZ   long,auto
 ckCr  long,auto
   code
@@ -5060,7 +7312,7 @@ TermLineAt routine
   data
 tlJ  long,auto
 tlNl long,auto
-tlLn stringTheory
+tlLn stringTheory ! #ok lint-routine-data-built - the routine is not done often enough for this to be worth moving
   code
   tlNl = stBefore._DataEnd
   loop while tlNl > 0
@@ -5135,20 +7387,22 @@ labW      LONG        ! width of the label
 gap       LONG        ! spaces between label and type, as the author left them
 lineW     LONG        ! width of the whole line as it stands
         END
-x       long,auto
-q       long,auto
-nsp     long,auto
-nInd    long,auto     ! trailing whitespace run counting TABS as well - the column-1 test, see DeclIndent
-z       long,auto
-labTok  long,auto
-wid     long
-alignQ  long          ! every type in the run already starts in the same column
-dcCap   long          ! a label wider than this is an outlier - --decloutlier past the middle
-dcOut   long          ! --decloutlier=<n>, or 20
-newW    long
-origW   long
-sb      stringTheory
-moved   long
+x        long,auto
+q        long,auto
+nsp      long,auto
+nInd     long,auto    ! trailing whitespace run counting TABS as well - the column-1 test, see DeclIndent
+z        long,auto
+labTok   long,auto
+wid      long
+alignQ   long         ! every type in the run already starts in the same column
+dcCap    long         ! a label wider than this is an outlier - --decloutlier past the middle
+dcOut    long         ! --decloutlier=<n>, or 20
+newW     long
+origW    long
+sb       stringTheory
+moved    long
+dcReg    long,auto    ! --generated: the region of this line, and of the run
+dcRunReg long
   code
   free(lnQ)
   labTok = 0
@@ -5162,6 +7416,15 @@ moved   long
     end
     if self.Tokens.firstOnLine
       labTok = 0
+      if self.roOn                                            ! --generated: A GENERATED LINE IS A WALL - it ends the run and takes
+        dcReg = self.RoRegOf(x)                               !   no part in one; a run keeps to the lines of one region
+        get(self.tokens, x)
+        if dcReg <= 0 or dcReg <> dcRunReg
+          do FlushDecl
+          dcRunReg = dcReg
+        end
+        if dcReg <= 0 then cycle.
+      end
       if self.Tokens.type = vt:label
         do DeclIndent                                         ! -> nsp
         if ~nInd then labTok = x.                             ! a label in COLUMN 1 - ANY indent, tab included, means it is not one
@@ -5171,8 +7434,8 @@ moved   long
     end
     if ~labTok then cycle.
     ! ---- this is the token straight after a column-1 label: the TYPE ----
-    if self.Tokens.type = vt:reservedWord
-      do FlushDecl                                            ! PROCEDURE / CLASS / QUEUE ... - not a variable
+    if self.Tokens.type = vt:reservedWord or (size(self.Tokens.tok) = 1 and self.Tokens.tok = '(')
+      do FlushDecl                                            ! PROCEDURE / CLASS / QUEUE ..., or a directive's bracket - not a variable
       labTok = 0
       cycle
     end
@@ -5344,67 +7607,70 @@ FlushDecl routine
 ! FIRST ON ITS LINE and carries the level mark the tokenizer gives a CASE label is considered.
 !===============================================================================================
 VitTokenize.AlignCaseLabels Procedure(LONG pMaxWidth)
-cellQ   QUEUE,PRE(cl) ! every token on every OF/OROF label line
-grp       LONG        ! which CASE block  - column 1 aligns across ALL of it
-run       LONG        ! which contiguous stretch of label lines - columns 2+ align within one
+cellQ   QUEUE,PRE(cl)  ! every token on every OF/OROF label line
+grp       LONG         ! which CASE block  - column 1 aligns across ALL of it
+run       LONG         ! which contiguous stretch of label lines - columns 2+ align within one
 lineNo    LONG
-col       LONG        ! position of this token on its line, 1-based
-seg       LONG        ! which ';'-separated segment it belongs to
+col       LONG         ! position of this token on its line, 1-based
+seg       LONG         ! which ';'-separated segment it belongs to
 tokIx     LONG
 wid       LONG
-gap       LONG        ! spaces before it as the author left them (col 1 = the indent)
-glued     BYTE        ! an arm GlueTight made of more than one token (`65 to 90`)
+gap       LONG         ! spaces before it as the author left them (col 1 = the indent)
+glued     BYTE         ! an arm GlueTight made of more than one token (`65 to 90`)
         END
-widQ    QUEUE,PRE(wq) ! widest token in each column
-key       LONG        ! col 1 -> the CASE id;  col 2+ -> the run id
+widQ    QUEUE,PRE(wq)  ! widest token in each column
+key       LONG         ! col 1 -> the CASE id;  col 2+ -> the run id
 col       LONG
 wid       LONG
         END
-runQ    QUEUE,PRE(rn) ! one row per contiguous stretch
+runQ    QUEUE,PRE(rn)  ! one row per contiguous stretch
 id        LONG
-origMax   LONG        ! widest label line as the author left it
-newMax    LONG        ! widest it would become
+origMax   LONG         ! widest label line as the author left it
+newMax    LONG         ! widest it would become
 skip      BYTE
         END
-grpQ    QUEUE,PRE(gp) ! open structures, innermost last
+grpQ    QUEUE,PRE(gp)  ! open structures, innermost last
 id        LONG
         END
-lnQ     QUEUE,PRE(ln) ! one row per label line - see LineShapes
+lnQ     QUEUE,PRE(ln)  ! one row per label line - see LineShapes
 run       LONG
 lineNo    LONG
-cells     LONG        ! cells on the line after GlueTight
-glued     BYTE        ! one of them is an arm of more than one token
-odd       BYTE        ! its cell count differs from its run's, and the run holds an arm: columns 2+ stay as written
+cells     LONG         ! cells on the line after GlueTight
+glued     BYTE         ! one of them is an arm of more than one token
+odd       BYTE         ! its cell count differs from its run's, and the run holds an arm: columns 2+ stay as written
         END
 x       long,auto
 q       long,auto
-seq     long,auto     ! CASE blocks seen
-runSeq  long,auto     ! contiguous label stretches seen
-segNo   long          ! ';'-separated segment within the current line
-semQ    QUEUE,PRE(sm) ! the runs that use ';' arms - segment mode is PER RUN
+seq     long,auto      ! CASE blocks seen
+runSeq  long,auto      ! contiguous label stretches seen
+segNo   long           ! ';'-separated segment within the current line
+semQ    QUEUE,PRE(sm)  ! the runs that use ';' arms - segment mode is PER RUN
 id        LONG
         END
-semIx   long,auto
-eolRun  long,auto     ! line endings since the last label line
-lineSeq long,auto
-lastGrp long,auto     ! the CASE the previous label belonged to
-col     long
-inLab   byte,auto
-curKey  long,auto
-curRun  long,auto
-prevW   long,auto
-pad     long,auto
-wIx     long,auto
-rIx     long,auto
-lnW     long
-lnOrig  long
-curLine long
-lnCells long          ! cells on the line under test
-lnIx    long,auto     ! FindLn's answers
-lnOdd   byte
-gDelim  long,auto     ! IsDelim's answer - shared by it and GlueTight
-sb      stringTheory
-moved   long
+semIx     long,auto
+eolRun    long,auto    ! line endings since the last label line
+lineSeq   long,auto
+lastGrp   long,auto    ! the CASE the previous label belonged to
+col       long
+inLab     byte,auto
+curKey    long,auto
+curRun    long,auto
+prevW     long,auto
+pad       long,auto
+wIx       long,auto
+rIx       long,auto
+lnW       long
+lnOrig    long
+curLine   long
+lnCells   long          ! cells on the line under test
+lnIx      long,auto     ! FindLn's answers
+lnOdd     byte
+gDelim    long,auto     ! IsDelim's answer - shared by it and GlueTight
+sb        stringTheory
+moved     long
+acSkip    byte          ! --generated: this label line is generated
+acReg     long          !   the region of this label line, and of the last one in a region
+acLastReg long
   code
   free(cellQ) ; free(widQ) ; free(runQ) ; free(grpQ) ; free(semQ)
   seq = 0 ; runSeq = 0 ; lineSeq = 0 ; inLab = 0 ; col = 0 ; eolRun = 99 ; lastGrp = -1
@@ -5447,7 +7713,19 @@ moved   long
         of 'OF' orof 'OROF' orof 'ELSE'
           if records(grpQ)
             get(grpQ, records(grpQ))
-            if gp:id
+            acSkip = 0                                                              ! --generated: A GENERATED LABEL LINE IS A WALL - it is no cell,
+            if gp:id and self.roOn                                                  !   so nothing on it moves, and the next label line starts a run;
+              acReg = self.RoRegOf(x)                                               !   a run keeps to the lines of one region
+              get(self.tokens, x)
+              if acReg <= 0
+                acSkip = 1
+                eolRun = 99
+              elsif acReg <> acLastReg
+                eolRun = 99
+              end
+              if acReg > 0 then acLastReg = acReg.
+            end
+            if gp:id and ~acSkip
               ! a RUN is a stretch of label lines close enough together to read as one
               ! block. EVERY column aligns within one run, never across the whole CASE.
               !   - a dispatch CASE can hold dozens of branches hundreds of lines apart, and
@@ -5496,7 +7774,7 @@ moved   long
     do CellGap
     ! a top-level ';' ENDS a segment and starts the next. THE ';' ITSELF BELONGS TO THE SEGMENT
     ! BEFORE IT, with whatever gap the author gave it - `of 35;` and `of 35 ;` both stay as
-    ! written (ruled 17 Sep 2026), and only where the NEXT segment begins is padded. See the
+    ! written, and only where the NEXT segment begins is padded. See the
     ! note on segment mode below.
     if size(self.Tokens.tok) = 1 and self.Tokens.tok[1] = ';'
       segNo += 1
@@ -5549,8 +7827,8 @@ moved   long
   !      is `35`, else's is `;`). So: if ANY label line uses a top-level ';', every cell below
   !      becomes a SEGMENT - the run of tokens up to and INCLUDING the next separator - instead
   !      of a single token. Nothing INSIDE a segment moves, and that includes the ';' and the
-  !      gap in front of it: `of 35;` and `of 35 ;` stay exactly as the author wrote them (ruled
-  !      17 Sep 2026). Only where each segment begins is padded, so the statements after the
+  !      gap in front of it: `of 35;` and `of 35 ;` stay exactly as the author wrote them.
+  !      Only where each segment begins is padded, so the statements after the
   !      separators line up one space past the widest `label;`. A file with no ';' arms keeps
   !      token columns, which is what the multi-OROF tables need.
   ! segment mode is decided PER RUN, not for the whole file. Do NOT set one
@@ -6173,6 +8451,8 @@ barAt    long                      ! the column the apply left this row's '|' on
                                    !   a `&|` with no space keeps its spelling and lands one short, and a tab stops the padding. 0 = not reached.
 barTok   long                      !   ... the token whose leading text holds that '|'
 barCnt   byte                      !   ... and the apply counted the row as moved already
+ln       long                      ! the physical line of this row: what its position in the queue is, but for the time DbgApart has the debug lines apart
+dbg      byte                      ! a debug line - a '?' in column 1. With blkStart it is the first of a run of them
      end                           ! set when the marker is a '|' immediately preceded by '&'. The pair `& |` moves as ONE unit, so the padding goes on the '&' token, not the '|'.
                                    ! lineLen = the line as it stands, so an adjustment can refuse to push it over the limit.
 
@@ -6250,6 +8530,12 @@ cbLastU       string(vt:maxVarLen)
 cbLastSz      long
 cbAllDot      long                 ! every code token on it is a '.'
 cbLine        long                 ! the line number being built
+cbReg         long                 ! --generated: the region of that line, 0 or -1 generated
+cbLastReg     long                 !   and of the line before it
+cbDbg         byte                 ! this line is a debug line
+cbDbgPrev     byte                 !   ... and so was the line before it
+cbDbgReg      long                 !   ... and the region of the last debug line
+cbDbgN        long                 ! how many debug lines the file has. 0 = DbgApart and DbgBack are not called
 plWho         long,auto            ! --acdiag: which cmtQ row set plMin ...
 plW1          long,auto            ! widest CODE floor in the run, and the next widest, so a
 plNonCode     long,auto            ! floors that are NOT code widths - a frozen anchor, the block above. Kept apart so dropping a spike cannot fall below one of them.
@@ -6280,6 +8566,9 @@ gCmtN    long                      !   ... how many such comments there are. One
        END
 plWhy         string(10),auto      !   ... and by which branch. The pull-left floor is the whole ratchet question, and "min 88" is no help without "whose 88?".
 plFroze       byte
+dg            long,auto            ! --acdiag: the lines of the file that pl, plEnd and plWho stand for
+dgEnd         long,auto
+dgWho         long,auto
 hgX           long,auto            ! the hanging-comment passes
 hgAnc         long,auto            !   the row a passenger hangs from
 hgEnd         long,auto            !   that anchor's codeEnd - the edge of the comment field
@@ -6332,7 +8621,7 @@ moved         long                 ! comments actually moved - the caller counts
           get(self.tokens, opLook)
           if errorcode() then break.
           if self.tokens.firstOnLine
-            if upper(self.tokens.tok) = 'DATA' then opInCode = 0.
+            if self.tokens.type = vt:reservedWord and upper(self.tokens.tok) = 'DATA' then opInCode = 0.
             break
           end
           opLook += 1
@@ -6405,15 +8694,19 @@ moved         long                 ! comments actually moved - the caller counts
           if cbBarCmt = cbCol and ~cbBarTab and cbSpAfter = cbCol - cbPos - 1       ! ONLY SPACES between the '|' and that '!', so
             cbBarSp = 1                                                             !   its gap is one the bar-comment pass may rewrite -
             if cbI < size(self.tokens.strBefore)                                    !   unless a .txa marker byte follows, which makes
-              if val(self.tokens.strBefore[cbI + 1]) >= 250 then cbBarSp = 0.       !   the '!' a marker and not a comment
+              if self.isTxa and val(self.tokens.strBefore[cbI + 1]) < 9 then cbBarSp = 0. !   the '!' a marker and not a comment
             end
           end
           cycle
         end
         if cbInCmt then cycle.
+        if cbCol = 1 and cbCh = '?'                                                 ! a debug line inside a folded OMIT block
+          cbDbg = 1
+          if cbI < size(self.tokens.strBefore) and self.tokens.strBefore[cbI + 1] = '<9>' then cbDbg = 0.
+        end
         case val(cbCh)
         of 33                                                                       ! '!'
-          if cbI < size(self.tokens.strBefore) and val(self.tokens.strBefore[cbI + 1]) >= 250
+          if self.isTxa and cbI < size(self.tokens.strBefore) and val(self.tokens.strBefore[cbI + 1]) < 9
             cbInCmt = 1                                                             ! a .txa MARKER, not a comment: the restore
           else                                                                      !   takes it off, so it has no column to keep
             cbPos = cbCol ; cbKind = 1 ; cbInCmt = 1
@@ -6438,6 +8731,7 @@ moved         long                 ! comments actually moved - the caller counts
     if cbNCode = 1
       cbFirstU   = cbLastU
       cbFirstCol = cbCol - cbLastSz + 1
+      cbDbg = self.IsDebugMark(cbT, cbFirstCol)
     end
     if cbNCode = 2 then cbSecondU = cbLastU.
     case cbLastU
@@ -6449,6 +8743,7 @@ moved         long                 ! comments actually moved - the caller counts
     if cbLastU <> '.' then cbAllDot = 0.
   end
   do CbEndLine                                                                      ! and the last line, which may have no newline after it at all
+  if cbDbgN then do DbgApart.                                                       ! from here to DbgBack the debug lines stand behind all others
 
   ! ---- THE HANGING COMMENT -----------------------------------------------------------------
   ! A whole-line comment written in the COMMENT FIELD under a trailing comment is not a comment
@@ -6465,7 +8760,7 @@ moved         long                 ! comments actually moved - the caller counts
   ! A line with no comment ENDS the chain, and so does a margin comment. Both mean the next
   ! whole-line comment is a comment of its own, not the tail of one. So does a continued line whose
   ! bar has no comment after it: it anchors nothing, and a comment line under it stays where it was
-  ! typed (ruled 29 Oct 2026).
+  ! typed.
   !
   ! *** THIS LOOP IS THE ONLY THING THAT SETS hangFrom AND hangLen. *** TWO places read hangFrom -
   ! the run walk skips a passenger so it neither votes for a column nor ends a run, and the
@@ -6498,6 +8793,7 @@ moved         long                 ! comments actually moved - the caller counts
   loop hgX = 1 to records(CmtQ)
     get(CmtQ, hgX)
     if errorcode() then break.
+    if CmtQ.dbg and CmtQ.blkStart then hgAnc = 0.                                   ! a run of debug lines: the row before it is not above it
     if CmtQ.Pos < 2                                                                 ! code with no comment, a blank line, or a
       hgAnc = 0                                                                     !   marker in column 1 - the chain ends here
       cycle
@@ -6568,6 +8864,7 @@ moved         long                 ! comments actually moved - the caller counts
   loop x = 1 to records(CmtQ)
     get(CmtQ, x)
     if errorcode() then break.
+    if CmtQ.dbg and CmtQ.blkStart then opPrev = 0.                                  ! a run of debug lines: the row before it is not above it
     ! EVERY BAR, not only the ones with an operator in front. A `|` after a
     ! string literal is just as much a wrapped line as one after `or` - two `orof`
     ! rows of one CASE would leave their bars at 71 and 69, each past its own
@@ -6651,7 +8948,7 @@ moved         long                 ! comments actually moved - the caller counts
   end
 
 
-  ! THE GROUP STEPS BACK TOGETHER - ruled 10 Sep, per RUN not per row. A bar carrying a comment gives
+  ! THE GROUP STEPS BACK TOGETHER, per RUN not per row. A bar carrying a comment gives
   ! the column to the '!' and sits in front of it; a bar with nothing after it has no reason to move at
   ! all. Stepping each row back by its OWN gap would leave those two kinds of bar in DIFFERENT columns:
   ! thirteen bars in one column, five of them commented, would be split in two by per-row
@@ -6835,11 +9132,12 @@ moved         long                 ! comments actually moved - the caller counts
     ! the round trip mostly sits at EXACTLY the column the previous leg left it in, so the pull
     ! is declining there, and without this line nothing would say why.
     if self.acDiag
-      self.TraceIt('PL run ' & pl & '-' & plEnd & ': col-in ' & plCol & ' min ' & plMin       & |
+      do DiagLines
+      self.TraceIt('PL run ' & dg & '-' & dgEnd & ': col-in ' & plCol & ' min ' & plMin       & |
                    ' kind ' & plKind & ' nbr ' & plNbr                                        & |
                    choose(plFroze = 1, ' has-anchor', '')                                     & |
                    choose(plMin >= plCol, ' no-room-vs-first', '')                            & |
-                   ' -> col ' & plMin & ' [set by row ' & plWho & ' via ' & clip(plWhy) & ']' & |
+                   ' -> col ' & plMin & ' [set by row ' & dgWho & ' via ' & clip(plWhy) & ']' & |
                    choose(plKeep = 1, ' KEPT-ALIGNED', ''))
     end
     if plMin >= 2 and ~plKeep
@@ -6944,6 +9242,7 @@ moved         long                 ! comments actually moved - the caller counts
     hgAnc = CmtQ.hangFrom
     get(CmtQ, hgAnc)
     if errorcode() then cycle.
+    if CmtQ.kind = 2 and CmtQ.barCmt and ~CmtQ.cmtBack then cycle.                  ! it hangs from the comment after a bar, not from the bar - BarCmtHang
     hgAdj = CmtQ.Pos + CmtQ.Adjust + CmtQ.cmtBack                                   ! the anchor's FINAL column
     get(CmtQ, hgX)
     if errorcode() then cycle.
@@ -6951,6 +9250,7 @@ moved         long                 ! comments actually moved - the caller counts
     CmtQ.Adjust = hgAdj - CmtQ.Pos
     put(CmtQ)
   end
+  if cbDbgN then do DbgBack.                                                        ! every column is decided: the rows are the lines of the file again
 
   ! ---- DIAGNOSTIC, --acdiag only. Transforms nothing. Runs LAST, after the pull-left
   !      pass, so it reports the state that actually reaches the file. Placed BEFORE the
@@ -7113,6 +9413,9 @@ moved         long                 ! comments actually moved - the caller counts
     ! is only safe because normalising does NOT move the '|' - the slack goes in front of the
     ! operator, as the note above says. A row with a comment after its bar comes through as
     ! well, so that BarCmtCols knows where its bar is.
+    if self.roOn                                                                    ! --generated: nothing on a generated line moves
+      if self.RoLine(x) then cycle.
+    end
     if ~CmtQ.Adjust and ~CmtQ.padPrev and ~CmtQ.barSp then cycle.
     if ~CmtQ.Pos then self.TraceIt('VitTokenize.AlignComments: unexpected lack of comment pos on line ' & x);cycle.
     acShift = 0 ; acCounted = 0 ; acBarTok = 0
@@ -7239,6 +9542,7 @@ moved         long                 ! comments actually moved - the caller counts
     end
   end
   do BarCmtCols                                                                     ! the comments after the bars, once every bar is placed
+  do BarCmtHang                                                                     !   and the comment lines written under them
 !---- for debugging
 ! self.joinToks(st)
 ! st.SaveFile('AC join after.txt')
@@ -7246,6 +9550,47 @@ moved         long                 ! comments actually moved - the caller counts
 !----
   get(self.Tokens,svPtr)                                                            ! restore queue to previous state
   return moved
+
+! ---- THE DEBUG LINES STAND APART WHILE THE COLUMNS ARE WORKED OUT. A line with a '?' in column 1 is left
+!      out of a release build, and some sources are kept in a second form with those lines taken out. So the
+!      other lines get the columns they have without them, and a run of debug lines is lined up among itself.
+!      Everything that decides a column reads the rows by position - the row above, the row below, how far
+!      away - so the debug lines go behind all the others, and each run of them starts a block. ----
+DbgApart routine
+  sort(CmtQ, CmtQ.dbg, CmtQ.ln)
+
+! ---- --acdiag only: a report names the lines of the file, whatever the positions are at the time ----
+DiagLines routine
+  dg = pl ; dgEnd = plEnd ; dgWho = plWho
+  if ~cbDbgN then exit.
+  get(CmtQ, pl)
+  if ~errorcode() then dg = CmtQ.ln.
+  get(CmtQ, plEnd)
+  if ~errorcode() then dgEnd = CmtQ.ln.
+  if ~plWho then exit.
+  get(CmtQ, plWho)
+  if ~errorcode() then dgWho = CmtQ.ln.
+
+! ---- and back into the order of the file. hangFrom names a row by its position, so it is turned into the
+!      line of that row first ----
+DbgBack routine
+  data
+dbX  long,auto
+dbAn long,auto
+  code
+  loop dbX = 1 to records(CmtQ)
+    get(CmtQ, dbX)
+    if errorcode() then break.
+    if ~CmtQ.hangFrom then cycle.
+    dbAn = CmtQ.hangFrom
+    get(CmtQ, dbAn)
+    if errorcode() then cycle.
+    dbAn = CmtQ.ln
+    get(CmtQ, dbX)
+    CmtQ.hangFrom = dbAn
+    put(CmtQ)
+  end
+  sort(CmtQ, CmtQ.ln)
 
 ! ---- leave exactly one space between the '&' just processed and the '|' that follows
 !      it in the NEXT token's leading trivia. Called with the queue positioned on the '&'. ----
@@ -7412,6 +9757,59 @@ bgWant long,auto
   self.SetStrBefore(acBarTok, self.Tokens.strBefore[1 : bgBar] & all(' ', bgWant) & |
                     self.Tokens.strBefore[bgBar + bgSp + 1 : size(self.Tokens.strBefore)])
   if ~acCounted then moved += 1.
+  CmtQ.barCmt = CmtQ.Pos + bgWant + 1                                               ! the gap as it is now, for BarCmtHang
+  put(CmtQ)
+
+! ---- a comment line written under the comment after a '|' lines up with that comment's '!', not with
+!      the bar: the bar is where barAt says, and the '!' the row's own gap past it, as BarCmtCols left
+!      it. A row the apply did not reach has not moved. Only the blanks in front of the line's own '!'
+!      change; the row's marker is in the leading text of its line's EOL token, after the last line
+!      break in that text when the bar of the row above is in it too. ----
+BarCmtHang routine
+  data
+bhX   long,auto
+bhAnc long,auto
+bhCol long,auto
+bhSp  long,auto
+bhZ   long,auto
+  code
+  loop bhX = 1 to records(CmtQ)
+    get(CmtQ, bhX)
+    if errorcode() then break.
+    if ~CmtQ.hangFrom then cycle.
+    if self.roOn                             ! --generated: nothing on a generated line moves
+      if self.RoLine(bhX) then cycle.
+    end
+    bhAnc = CmtQ.hangFrom
+    get(CmtQ, bhAnc)
+    if errorcode() then cycle.
+    if CmtQ.kind <> 2 or ~CmtQ.barCmt or CmtQ.cmtBack then cycle.
+    bhCol = CmtQ.barCmt + choose(~CmtQ.barAt, CmtQ.Adjust, CmtQ.barAt - CmtQ.Pos)
+    get(CmtQ, bhX)
+    if errorcode() or CmtQ.Pos = bhCol then cycle.
+    CmtQ.Adjust = bhCol - CmtQ.Pos
+    put(CmtQ)
+    self.Tokens.lineNo = bhX
+    get(self.Tokens, self.Tokens.lineNo)
+    if errorcode() or self.Tokens.tok &= NULL or self.Tokens.strBefore &= NULL then cycle.
+    if self.Tokens.tok <> '<10>' then cycle.
+    do MarkerLine
+    if acLf then cycle.
+    if CmtQ.Adjust > 0
+      self.SetStrBefore(pointer(self.Tokens), all(' ', CmtQ.Adjust) & self.Tokens.strBefore)
+    else
+      bhSp = 0
+      loop bhZ = 1 to size(self.Tokens.strBefore)
+        if self.Tokens.strBefore[bhZ] <> ' ' then break.
+        bhSp += 1
+      end
+      bhZ = -CmtQ.Adjust
+      if bhZ > bhSp - 1 then bhZ = bhSp - 1. ! one blank stays in front of it, as everywhere here
+      if bhZ < 1 then cycle.
+      self.SetStrBefore(pointer(self.Tokens), self.Tokens.strBefore[bhZ + 1 : size(self.Tokens.strBefore)])
+    end
+    moved += 1
+  end
 
 ! ---- close the physical line: classify it and add its row -----------------------------------
 ! FREEZE says the row may not move; frzKind says why, because the two reasons want different
@@ -7437,6 +9835,8 @@ CbEndLine routine
   CmtQ.adjust  = 0
   CmtQ.kind    = cbKind
   CmtQ.lineLen = cbCol
+  CmtQ.ln      = cbLine
+  CmtQ.dbg     = cbDbg
   CmtQ.codeEnd = cbCode
   CmtQ.txtInd  = cbTxtInd
   CmtQ.barCmt  = cbBarCmt                                 ! measurement, taken whether or not it is asked for
@@ -7464,6 +9864,8 @@ CbEndLine routine
       CmtQ.freeze = 1 ; CmtQ.frzKind = 1
     elsif cbNCode = 1 and cbFirstU = 'END'                ! `end ! text`
       CmtQ.freeze = 1 ; CmtQ.frzKind = 2
+    elsif cbNCode = 1 and cbFirstU = '?'                  ! `?   ! text`: a debug line that holds a comment alone
+      CmtQ.freeze = 1 ; CmtQ.frzKind = 1
     end
     ! a structure opener, from the token pre-pass
     loop while opIx <= records(OpenQ)
@@ -7504,8 +9906,29 @@ CbEndLine routine
   if cbFirstU = 'CODE' and cbNCode = 1 and cbFirstCol > 1
     CmtQ.blkStart = 1
   end
-  cbDepth += cbOpens - cbCloses
-  if cbDepth < 0 then cbDepth = 0.
+  ! --generated: A GENERATED LINE IS A WALL. It starts a block, and so does the line after it, so it is
+  ! a run of its own and takes no part in another; a line of another region starts one too, so a run
+  ! keeps to the lines of one region. Nothing on a generated line moves: the apply loop passes it by.
+  if self.roOn
+    cbReg = self.RoOwner(self.MapLine(cbLine))
+    if ~cbDbg
+      if cbReg <= 0 or cbReg <> cbLastReg then CmtQ.blkStart = 1.
+      cbLastReg = cbReg
+    end
+  end
+  ! A DEBUG LINE is a row of its own kind: the first of a run starts a block, and so does one in another
+  ! region. What it opens or closes does not count for the lines after it.
+  if cbDbg
+    CmtQ.blkStart = choose(~cbDbgPrev)
+    if self.roOn and cbReg <> cbDbgReg then CmtQ.blkStart = 1.
+    cbDbgReg = cbReg
+    cbDbgN  += 1
+  else
+    cbDepth += cbOpens - cbCloses
+    if cbDepth < 0 then cbDepth = 0.
+  end
+  cbDbgPrev = cbDbg
+  cbDbg     = 0
   add(CmtQ)
   cbLine += 1
   cbCol = 0 ; cbCode = 0 ; cbPos = 0 ; cbKind = 0 ; cbInCmt = 0 ; cbTxt = 0 ; cbSpAfter = 0 ; cbTxtInd = 0 ; cbBarCmt = 0 ; cbBarSp = 0 ; cbBarTab = 0
@@ -7614,7 +10037,8 @@ bcAst  long,auto ! --acdiag only: rows STRANDED above the column
       get(wQ, bcIx)
       if wQ.wqW > bcAlt then bcAst += 1.
     end
-    self.TraceIt('BC run ' & pl & '-' & plEnd & ': rows ' & bcN & ' cap ' & bcCap &  |
+    do DiagLines
+    self.TraceIt('BC run ' & dg & '-' & dgEnd & ': rows ' & bcN & ' cap ' & bcCap &  |
                  ' col ' & bcCol & ' reach ' & bcSrv & ' stranded ' & bcStr       &  |
                  ' why ' & plWhy & ' | low ' & bcLow & ' alt ' & bcAlt            &  |
                  ' altstranded ' & bcAst)
@@ -7777,6 +10201,7 @@ sv  long,auto
   code
   sv = pointer(CmtQ)
   plNbr = 0
+  if CmtQ.dbg and CmtQ.blkStart then exit.                    ! a run of debug lines has nothing above it
   loop lb = pl - 1 to 1 by -1
     if pl - lb > self.cmtRun then break.                      ! --cmtrun= is how far up this looks
     get(CmtQ, lb)

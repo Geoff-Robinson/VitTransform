@@ -57,9 +57,13 @@ anchorTx                STRING(200)                                             
 anchorOp                STRING(4)
 preLit                  STRING(96)
 preLitOn                BYTE
-once                    BYTE
+anchDot                 BYTE                                                          ! PatFacts' four answers, the rule's own
+pat1NotOp               STRING(4)
+c1On                    BYTE
+c1U                     STRING(1)
+pat1Expr                BYTE
+repNot                  BYTE
 lastEnd                 LONG                                                          ! this member's own lastEnd, carried between occurrences
-done                    BYTE                                                          ! ONCE and matched: out of the walk
 nMatch                  LONG                                                          ! matches recorded for it
 dChain                  LONG                                                          ! what its turns added to chainUnres,
 dRtf                    LONG                                                          !   rtFallbacks,
@@ -103,6 +107,10 @@ ChainMissQType        QUEUE,TYPE                                                
 recvU                   STRING(vs:maxName)                                            !   class or the member is NOT VISIBLE - not because it was the
                       END                                                             !   WRONG class, which is an ordinary no-match and stays silent
 
+ExprEndQType          QUEUE,TYPE                                                      ! the tokens an EXPR metavar may end at, for every call of MatchHere in progress: each call adds its own
+epos                    LONG                                                          !   above the rows of the calls it is inside and takes them off before it returns
+                      END
+
 PendMissQType         QUEUE,TYPE                                                      ! grouped dispatch: a receiver a group-walk member refused, held until that member's own turn so the list above reads in the classic order
 ruleRow                 LONG
 recv                    STRING(vs:maxName)
@@ -114,6 +122,9 @@ recv                    STRING(vs:maxName)
 VitPlainAsk         CLASS,TYPE,MODULE('VitMatch.clw'),LINK('VitMatch.clw',STRINGTheoryLinkMode),DLL(STRINGTheoryDLLMode)
 IsPlain                Procedure(LONG pTok),BYTE,virtual                              ! 1 = plain
 MarksSafe              Procedure(LONG pTok),BYTE,virtual                              ! 1 = --ignoremarks, or plain
+ForeignRecv            Procedure(STRING pU, LONG pTok),BYTE,virtual                   ! 1 = the object of this name is used with a method or a field StringTheory does not have
+OwnProc                Procedure(STRING pU),BYTE,virtual                              ! 1 = a call by this name alone may run a procedure of the program's own
+ProgOver               Procedure(STRING pU),BYTE,virtual                              ! 1 = the program module's MAP may prototype again a name this MEMBER module prototypes
                     END
 
 VitMatch            CLASS,TYPE,MODULE('VitMatch.clw'),LINK('VitMatch.clw',STRINGTheoryLinkMode),DLL(STRINGTheoryDLLMode)
@@ -160,6 +171,8 @@ preLitOn               BYTE                                                     
 anchorOp               STRING(4)                                                      ! the anchor as a canonical comparator ('' = it is not one) - set by EnterRule
 anchDot                BYTE                                                           ! the anchor is a pattern '.' that ENDS a fragment - it matches a block TERMINATOR, the one dot LitMatches refuses
 pat1NotOp              STRING(4)                                                      ! pattern part 1 is the word NOT opening a two-word operator - this is that operator, canonical ('' = it is not)
+c1On                   BYTE                                                           ! pattern part 1 is a plain literal, and a start must open with its first byte: 1 = in either case, 2 = exactly (a quoted literal), 0 = no such test
+c1U                    STRING(1)                                                      !   that byte - upper-cased when c1On is 1
 pat1Expr               BYTE                                                           ! pattern part 1 is an EXPR metavar - a candidate start may not be a word that opens or continues a statement (IF, RETURN, LOOP ...), which no expression begins with
 repNot                 BYTE                                                           ! the replacement opens with ~ or NOT - under EXPREND a comparison AFTER the match refuses it too, because ~a = b is ~(a = b)
 capRow                 LONG                                                           ! the rules row a captured match is tagged with (matches.ruleRow)
@@ -173,6 +186,9 @@ chainUnres             LONG                                                     
                                                                                       !   AT ALL. The commonest cause is the class being declared in an INCLUDE, which is invisible
                                                                                       !   without --thorough - the one silent miss users actually hit. A WRONG class is not counted.
 chainMissQ             &ChainMissQType                                                ! the distinct receivers behind that count (capped; owned)
+exprEnds               &ExprEndQType                                                  ! MatchHere's EXPR ends (owned); empty whenever no MatchHere is running
+mhPt                   &StringTheory                                                  ! MatchHere: the text of the pattern part in hand (owned)
+mhT                    &StringTheory                                                  ! MatchHere: the text of the source token in hand (owned). Neither is read after a call of MatchHere by itself returns
 
 Construct              Procedure()
 Destruct               Procedure()
@@ -188,7 +204,7 @@ PreLitOK               Procedure(LONG pI),LONG,virtual                          
 PatFacts               Procedure(),virtual                                            ! the per-rule pattern facts the candidate gates read: anchDot and pat1NotOp, once each
 Changed                Procedure(),virtual                                            ! the token stream changed: freqDirty, and streamVer up
 EnterRule              Procedure(LONG pRow, StringTheory pAnchor),LONG,virtual        ! MatchRule's per-rule set-up; returns PickAnchor's count (0 = nothing to match)
-TryPosting             Procedure(LONG pI, LONG pStmt, STRING pAnchorTx, StringTheory pReport),LONG,virtual ! MatchRule's work at one anchor occurrence; 1 = a match was recorded
+TryPosting             Procedure(LONG pI, LONG pStmt, *STRING pAnchorTx, StringTheory pReport),LONG,PROC,virtual ! MatchRule's work at one anchor occurrence; 1 = a match was recorded
 MatchGroup             Procedure(STRING pKey, StringTheory pReport),LONG,PROC,virtual ! the postings of pKey walked once for every member of grpQ (grouped dispatch)
 AddMember              Procedure(LONG pRow, StringTheory pAnchor),virtual             ! the rule just entered joins grpQ
 LoadMember             Procedure(),virtual                                            ! the grpQ buffer's member becomes the current rule
@@ -223,12 +239,15 @@ ClassSatisfies         Procedure(LONG pMvx, STRING pClassU),LONG,virtual        
 RecvClass              Procedure(LONG pS),STRING,virtual                              ! terminal class of the receiver token at pS (plain or dotted); '' = unresolved
 DottedOneChar          Procedure(LONG pS),BYTE,virtual                                ! the dotted field at token pS, subscripted once, is one character: owner.field resolved, FieldOneChar asked
 ImplicitType           Procedure(STRING pTok),STRING,virtual                          ! implicit-variable suffix type - STRING/LONG/REAL, or empty
-AssumeOf               Procedure(STRING pName),STRING,virtual                         ! an ASSUME line's type for a name, '' when the registry knows it as a declared instance
+AssumeOf               Procedure(STRING pName, LONG pTok),STRING,virtual              ! an ASSUME line's type for a name, '' when the registry knows it as a declared instance
 GuardOK                Procedure(),LONG,virtual                                       ! ALL WHERE clauses in rules.guardQ must pass (AND)
 GuardOneOK             Procedure(),LONG,virtual                                       ! one clause - the LOADED rules.guardQ buffer row - against binds
 SpanHasBoolOp          Procedure(LONG pS, LONG pE),LONG,virtual                       ! 1 = a depth-0 logical operator (AND/OR/XOR/NOT/~) in [pS,pE] - isSimple = ~this
 SpanHasConcat          Procedure(LONG pS, LONG pE),BYTE,virtual                       ! a depth-0 & in the span - noConcat()
 SpanIsWhole            Procedure(LONG pS, LONG pE),BYTE,virtual                       ! every operand in the span is a whole number - integer literals and names of whole-number types - isWhole()
+TermByAddress          Procedure(LONG pS, LONG pE, BYTE pAsk),BYTE,virtual            ! the first argument of pS..pE is ONE term a call can take by address, and is what pAsk asks - isNotBuffer(), isNotUstring()
+OwnObjectAt            Procedure(LONG pIx),BYTE,virtual                               ! the one name at pIx holds an object of its own, which no other name can reach - isOwnObject()
+RefNameAt              Procedure(LONG pS, LONG pE),BYTE,virtual                       ! the first argument of pS..pE is ONE name that may point at text held elsewhere - isNotRef()
 FoldSafe               Procedure(STRING pIn),STRING,virtual                           ! FoldStr's text of pIn, or pIn when the fold took a name away: EVALUATE ran a call such as today()
 GuardWalk              Procedure(LONG pS, STRING pNameU, BYTE pKind),LONG,virtual     ! does an earlier test prove pKind (1 = size/len = 1, 2 = not NULL) of pNameU at pS? See the banner
 CondGuards             Procedure(LONG pS, LONG pE, STRING pNameU, BYTE pKind, BYTE pMode),LONG,virtual ! the condition pS..pE proves the guard: 2 = the use's own statement, 1 = a block header, 0 = a jump
@@ -238,6 +257,7 @@ ThenAtTop              Procedure(LONG pS, LONG pE),LONG,virtual                 
 HasThenAtTop           Procedure(LONG pS, LONG pE),LONG,virtual                       ! 1 = ThenAtTop finds one
 StmtTouches            Procedure(LONG pS, LONG pE, STRING pNameU),LONG,virtual        ! the tokens may have changed the name: assigned it or an ancestor, handed it to a call that is not a read, a DO, any other call
 LevelNet               Procedure(LONG pS, LONG pE),LONG,virtual                       ! blocks the tokens open, less the blocks they close, from the level marks
+LineShape              Procedure(LONG pS, LONG pE, LONG pDep),LONG,virtual            ! what one line does to the blocks round it: its net, or 99 for a line the guard walk cannot read
 LoopTouches            Procedure(LONG pHead, LONG pFrom, STRING pNameU),LONG,virtual  ! the LOOP at pHead may change the name on its next pass, between pFrom and its END or closing condition
 IsCallOpen             Procedure(LONG pIx, LONG pS),LONG,virtual                      ! the ( at pIx opens a call's argument list, not a bracket that groups
 ExprBefore             Procedure(LONG pIx),LONG,virtual                               ! the token at pIx is inside an expression: an = after it compares
@@ -245,6 +265,7 @@ OpenBefore             Procedure(LONG pIx, LONG pS),LONG,virtual                
 ReadOnlyCall           Procedure(STRING pU),LONG,virtual                              ! a builtin that only reads what it is handed and writes no variable
 IsColOneStart          Procedure(LONG pIx),LONG,virtual                               ! a label line - the walk has left the body
 LitLength              Procedure(STRING pTok),LONG,virtual                            ! logical char count of a quoted literal token; -1 = not one
+UseLine                Procedure(LONG pFrom, LONG pS, STRING pNameU, *LONG pOut, *LONG pLoop),LONG,virtual ! what stands in front of the use at pS on its own line: 0 = no guard above holds
 GuardProved            Procedure(LONG pS, STRING pNameU, BYTE pKind),LONG,virtual     ! the guard walk proves pKind of pNameU at pS, and no other name can write it (GuardAliased)
 GuardAliased           Procedure(LONG pS, STRING pNameU, BYTE pKind),LONG,virtual     ! the name can be written under another name: a prefixed field, a by-address parameter, OVER, ref &= w, ADDRESS
 ByAddressParam         Procedure(LONG pS, STRING pNameU),LONG,virtual                 ! the name is a parameter passed by address (*TYPE) of the procedure around pS
@@ -252,9 +273,13 @@ GuardEdges             Procedure(LONG pB, LONG pA, LONG pS, LONG pE),LONG,virtua
 GroupWhole             Procedure(LONG pO, LONG pC, LONG pS, LONG pE),LONG,virtual     ! the bracket group pO..pC holding a guard is a round bracket that stands whole
 CallAt                 Procedure(LONG pIx, LONG pS, LONG pE),LONG,virtual             ! the token at pIx calls something other than a builtin that only reads
 NameIsData             Procedure(LONG pIx),LONG,virtual                               ! the name at pIx provably reads data - a plain name resolves, a dotted one resolves to a field
+LaterCall              Procedure(LONG pS),LONG,virtual                                ! a call after the object at pS, in the same expression, may change it
+StReadAt               Procedure(LONG pOpen),LONG,virtual                             ! the ( at pOpen follows a StringTheory method that only reads
+RuntimeCallAt          Procedure(LONG pOpen),LONG,virtual                             ! the ( at pOpen follows a procedure of the runtime, which runs none of the program's
 BuiltinReadAt          Procedure(LONG pOpen),LONG,virtual                             ! the ( at pOpen follows a ReadOnlyCall builtin - not a method, not a MAP procedure of that name
 SameField              Procedure(STRING pTokU, STRING pNameU),LONG,virtual            ! two dotted names end in the same field: o.buf and self.buf
 LitValue               Procedure(STRING pTok, StringTheory pOut),LONG,virtual         ! the value a quoted literal token spells; 0 = not one this can read
+LitCodesOk             Procedure(STRING pCodes),LONG,virtual                          ! every code between the commas of a literal's <...> group has a digit
 LitCode                Procedure(STRING pCode),LONG,virtual                           ! one code of a literal's <...> group, any numeric form; -1 = not a byte
 NamesAreData           Procedure(LONG pS, LONG pE),LONG,virtual                       ! every name in the span resolves to data - none can be a call without brackets
 BindSpan               Procedure(LONG pMvx, LONG pS, LONG pE),virtual
@@ -269,6 +294,7 @@ TokType                Procedure(LONG pIx),STRING,virtual                       
 TokIsEOL               Procedure(LONG pIx),LONG,virtual                               ! also true out of range
 TokBefore              Procedure(LONG pIx, StringTheory pOut),virtual
 LineOf                 Procedure(LONG pIx),LONG,virtual                               ! token queue lineNo (SetLineNumbers ran in ParseText)
+BufDebugMark           Procedure(),LONG,virtual                                       ! the token in the queue buffer is the debug mark, a `?` in column 1
 StmtStart              Procedure(LONG pIx),LONG,virtual                               ! first token of the statement containing pIx
 IsStmtEndAfter         Procedure(LONG pIx),LONG,virtual                               ! token pIx+1 terminates the statement
 ExprContinuesAfter     Procedure(LONG pIx),LONG,virtual                               ! token pIx+1 CONTINUES the expression (& + - * / ^ %) - EXPREND refusal

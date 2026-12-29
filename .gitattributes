@@ -17,6 +17,7 @@
 *.int    -text
 *.pr     -text
 *.trn    -text
+*.c      -text
 
 # Not compiled by Clarion, so the endings do not matter to the build - but a
 # file that git normalises cannot be byte-compared against the working copy,

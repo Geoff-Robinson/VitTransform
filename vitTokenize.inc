@@ -21,6 +21,7 @@ vt:NumericWithDecPt   EQUATE('N')
 vt:end                EQUATE('e')                                                      ! could be END or end etc. or '.'
 vt:dot                EQUATE('.')                                                      ! used when checking for 'End' type dots
 vt:reservedWord       EQUATE('r')
+vt:notCode            EQUATE('!')                                                      ! text the compiler leaves out: a row from a block's end marker on (CutAt)
 !------
 ! variable types eg. String, Long, StringTheory etc
 vt:String             EQUATE('S')
@@ -86,9 +87,60 @@ lineNo                  long                                                    
 siteTok                 long                                                           !   the token the note was asked for - where its match sat
                       END
 
+SpellQType            QUEUE,TYPE                                                       ! a joined name that was written with blanks in front of a dot, `Grp .Fld`: what was written
+addr                    LONG                                                           ! the address of the joined token's text
+txt                     &STRING                                                        ! the name as written
+                      END
+
 TokLineMapQType       QUEUE,TYPE                                                       ! record N = current-text line N -> ORIGINAL source line
 srcLn                   LONG
+isNew                   BYTE                                                           !   1 = not that line but one a change put in below it
                       END
+
+RoLineQType           QUEUE,TYPE                                                       ! --generated: one row per ORIGINAL line of the file - who owns it, and where its text is
+own                     LONG                                                           !   0 generated, -1 inside a marked embed point and not given to a region yet (read-only), k > 0 the editable region k
+bPos                    LONG                                                           !   where the line starts in roText
+bLen                    LONG                                                           !   its length, its CR and LF not counted
+                      END
+
+RoRegionQType         QUEUE,TYPE                                                       ! --generated: one row per editable region - one embed block, one [DATA] declaration, one control
+rKind                   BYTE                                                           !   vt:regEmbed, vt:regData or vt:regControl
+rInd                    LONG                                                           !   the indent the generator added to every line of it
+txaBlk                  LONG                                                           !   the .txa block it is written back to (0 until the .txa is read)
+txaItem                 LONG                                                           !   --txa=: a declaration (vt:regData) or a control (vt:regControl) of the .txa it is written back to
+firstLn                 LONG                                                           !   its first and last ORIGINAL lines
+lastLn                  LONG
+                      END
+
+RoFitQType            QUEUE,TYPE                                                       ! --txa=: one row per run of region lines GenIntact placed - where the regions of the original are in the current text
+fFirstO                 LONG                                                           !   the first ORIGINAL line of the run, and how many there were
+fNO                     LONG
+fPos                    LONG                                                           !   its current lines in roFitTxt, each ending in a line feed
+fLen                    LONG
+fNC                     LONG                                                           !   and how many there are now
+fOrgAt                  LONG                                                           !   the first of them in roFitOrgs
+                      END
+
+RoFitOrgQType         QUEUE,TYPE                                                       ! --txa=: one row per current line in roFitTxt - the original line its first token came from, by the line map; 0 not known
+foOrg                   LONG
+foNew                   BYTE                                                           !   1 = that is only the line above it: a change put the line in
+                      END
+
+vt:regEmbed           EQUATE(1)                                                        ! a region of code from an embed: its lines may change, go and be added
+vt:regData            EQUATE(2)                                                        ! a declaration of the Data pad: its lines may change, none go or are added
+vt:regControl         EQUATE(3)                                                        ! a control of a window or report: the same
+
+vt:rowChange          EQUATE(1)                                                        ! a report row for a change made at its line
+vt:rowRefused         EQUATE(2)                                                        ! a report row for a change that was looked at and not made
+vt:rowNote            EQUATE(3)                                                        ! any other row a clean-up writes about the file
+
+LogRowQType           QUEUE,TYPE                                                       ! one row per change written to the report while rowsOn
+rule                    LONG                                                           !   the rule's id, 0 for a built-in
+ln                      LONG                                                           !   its source line, 0 when the row names none
+txt                     STRING(255)                                                    !   the text a list of changes shows for it
+lint                    BYTE                                                           !   1 when a check wrote it: a comment about the code, not a change to what it does
+                      END
+
 
 
 VitTokenize         CLASS,TYPE,MODULE('VitTokenize.clw'),LINK('VitTokenize.clw',STRINGTheoryLinkMode),DLL(STRINGTheoryDLLMode) !,_ABCLinkMode_),DLL(_ABCDllMode_)
@@ -108,7 +160,12 @@ delimiter              BYTE,DIM(256)
 operator               BYTE,DIM(256)
 
 ignoreOmittedCode      BYTE(1)                                                         ! option to ignore or process omitted code Note: ignoring omitted code means more vars #remove'd etc
+isTxa                  BYTE                                                            ! the text is a .txa template export: a '!' followed by a byte below 9 is one of its markers, not a comment. Set by the caller for each file
 midLine                BYTE                                                            ! this tokenizer is parsing a FRAGMENT spliced mid-line, so it has no column 1 at all
+startCode              BYTE                                                            ! the text parsed goes into a CODE body: it is read as code from its first word
+keepSpell              BYTE                                                            ! the file is to be written as it was written: a whole-stream JoinToks writes `Grp .Fld` with its blank
+spellQ                 &SpellQType                                                     ! the names written with a blank in front of a dot; NULL when the text has none
+spellPend              &STRING                                                         ! a spelling the label merge has built, waiting for the joined token
 mergeTail              BYTE                                                            ! ParseText ended on `a.b` with no token after it - the merge waits for the token that follows (InsertString)
 traceIt                BYTE                                                            ! turn on to start logging to debugOutput
 logIt                  BYTE                                                            ! turn on to start logging to log file
@@ -143,11 +200,33 @@ ppTerms                &StringTheory                                            
 mapOn                  BYTE                                                            ! armed by MapInit (TransformText preview only); CLI/batch never sets it -> zero cost there
 tLineNums              LONG                                                            ! --timing: clock ticks spent in SetLineNumbers this file, and how many calls
 nLineNums              LONG
+logRows                &LogRowQType                                                    ! the changes written to the report, in the order written (owned); filled only while rowsOn
+rowsOn                 BYTE                                                            ! set by a caller that wants logRows filled (the preview); a batch run leaves it 0
+lintRows               BYTE                                                            ! set by the engine while a check runs: the changes listed meanwhile are marked as its findings
+logFrom                LONG                                                            ! how long the report was when the file in hand began: SaidHere looks only past it
+nChgRows               LONG                                                            ! how many change rows have been written - counted whether or not rowsOn
+nEdit                  LONG                                                            ! how many times a token, or the text in front of one, was written, added, moved or removed
+roOn                   BYTE                                                            ! --generated: the owner table below is filled, and the lines it gives to no region are read-only
+roLines                &RoLineQType                                                    ! the owner of each ORIGINAL line (owned; filled by RoInit, then by RoSetOwner/RoAddRegion)
+roRegs                 &RoRegionQType                                                  ! the editable regions (owned)
+roText                 &StringTheory                                                   ! the file as it was parsed: the text roLines points into, and what GenIntact compares with (owned)
+roHit                  LONG                                                            ! SetTok changed a token on a read-only line: the ORIGINAL line of the first one, 0 none. Read by the --rename= check of a run
+roFitOn                BYTE                                                            ! --txa=: GenIntact records where it placed the regions, in roFit and roFitTxt
+roFit                  &RoFitQType                                                     ! (owned)
+roFitTxt               &StringTheory                                                   ! (owned)
+roFitOrgs              &RoFitOrgQType                                                  ! (owned)
+roDoubt                BYTE                                                            ! GenIntact said 0 because the place of a generated line cannot be told for sure, not because one changed
+roItemOk               BYTE                                                            ! --txa=: set by the engine only while a fix that may change a declaration's size or a control's picture asks Editable
 
 ! methods...
 Construct              Procedure()
 Destruct               Procedure()
 FreeToks               Procedure(),virtual                                             ! free the entries in the tokens queue
+FreeSpell              Procedure(),virtual                                             ! free the spellings kept beside the tokens
+SpellHold              Procedure(TokenQType pQ, LONG pDot, StringTheory pName),virtual ! the label merge: the spelling of the name about to be joined, when it is written with a blank before a dot
+SpellSet               Procedure(LONG pAddr),virtual                                   ! the spelling SpellHold built is kept for the token whose text is at pAddr
+SpellMove              Procedure(LONG pFrom, LONG pTo),virtual                         ! the token whose text was at pFrom has it at pTo now, or, 0, is gone: so its spelling
+SpellPut               Procedure(StringTheory st),BYTE,virtual                         ! JoinToks: 1 = the token in the buffer has a spelling kept, and it was appended to st
 FreeSearchQ            Procedure(),virtual                                             ! free the entries in the search queue
 Records                Procedure(),LONG,virtual                                        ! returns number of records in tokens queue
 
@@ -157,6 +236,35 @@ SetLineNumbers         Procedure(),virtual                                      
 MapInit                Procedure(),virtual                                             ! identity line map sized from the CURRENT stream (same line-count rule as SetLineNumbers); arms mapOn
 MapFold                Procedure(),virtual                                             ! compose the stream's new-line->old-line structure into lineMap; MUST run before anything restamps lineNo
 MapLine                Procedure(LONG pLn),LONG,virtual                                ! translate a CURRENT (last-stamp) line number to its ORIGINAL source line via lineMap; identity when mapOn is off (CLI) or out of range
+TokInnerLFs            Procedure(),LONG,virtual                                        ! the line feeds INSIDE the text of the token in the buffer - one a built-in wrote as several lines in one token, which the next re-lex splits; 0 for a line-end token
+LogRow                 Procedure(StringTheory pLog, BYTE pKind, STRING pName, LONG pLine, STRING pText),virtual ! write a built-in's report row `BUILTIN <name> line <n>: <text>`; pKind says what the row is (vt:rowChange, vt:rowRefused, vt:rowNote)
+SaidHere               Procedure(StringTheory pLog, STRING pText),BYTE,virtual         ! 1 = the report of the file in hand holds pText already
+LogRowOnce             Procedure(StringTheory pLog, BYTE pKind, STRING pName, LONG pLine, STRING pText),virtual ! LogRow, unless the report holds that very row already: a site refused again on a later pass
+LogRowAs               Procedure(StringTheory pLog, BYTE pKind, LONG pLine, STRING pRow),virtual ! write a report row whose whole text the caller spells; pLine is the line it is about, 0 for none
+LogRuleRow             Procedure(StringTheory pLog, BYTE pKind, LONG pRule, LONG pLine, STRING pText),virtual ! write a rule's report row `rule <id> line <n><text>`; pText starts with its own ': ' or ' WORD'
+ChangeAt               Procedure(LONG pRule, LONG pLine, STRING pText),virtual         ! count a change, and list it in logRows while rowsOn
+RowsBackTo             Procedure(LONG pRows, LONG pCount),virtual                      ! forget the changes listed and counted since logRows held pRows rows and nChgRows was pCount
+RoInit                 Procedure(),LONG,proc,virtual                                   ! --generated: arm the owner table from the CURRENT stream, a fresh parse - every line generated. Returns the line count
+RoOff                  Procedure(),virtual                                             ! the owner table is let go: nothing is read-only
+RoSetOwner             Procedure(LONG pFirst, LONG pLast, LONG pOwn),LONG,proc,virtual ! ORIGINAL lines pFirst to pLast get the owner pOwn. 0 = a line out of range, nothing set
+RoAddRegion            Procedure(BYTE pKind, LONG pIndent, LONG pFirst, LONG pLast),LONG,virtual ! a new editable region over ORIGINAL lines pFirst to pLast; returns its number, 0 = refused
+RoOwner                Procedure(LONG pSrcLn),LONG,virtual                             ! the owner of an ORIGINAL line; 0 (generated) out of range
+RoTextOf               Procedure(LONG pSrcLn),STRING,virtual                           ! the text of an ORIGINAL line, its first 80 characters, for a report row
+RoLine                 Procedure(LONG pCurLn),BYTE,virtual                             ! 1 = the CURRENT (last-stamp) line pCurLn is read-only; always 0 when roOn is off
+RoLineOfTok            Procedure(LONG pTok),LONG,virtual                               ! the last-stamp line of token pTok, or of the nearest stamped token before it; 0 none
+RoTriviaRO             Procedure(LONG pTok),BYTE,virtual                               ! 1 = a line that token pTok's trivia or the token itself stands on is read-only (the trivia's own lines from the stamp back)
+RoRegOf                Procedure(LONG pTok),LONG,virtual                               ! the owner of the line token pTok stands on: k > 0 its region, 0 or -1 read-only; 0 when roOn is off
+RoTokRO                Procedure(LONG pTok),BYTE,virtual                               ! 1 = token pTok stands on a read-only line
+RoEmbedLine            Procedure(LONG pCurLn),BYTE,virtual                             ! 1 = the CURRENT line pCurLn is a line of an embed region, where lines may be added; always 1 when roOn is off
+RoItemLine             Procedure(LONG pCurLn),BYTE,virtual                             ! 1 = the CURRENT line pCurLn is a line of a declaration of the Data pad or of a control; always 0 when roOn is off
+Editable               Procedure(LONG pFirstTok, LONG pLastTok),BYTE,virtual           ! 1 = every line the tokens pFirstTok to pLastTok stand on may be changed; always 1 when roOn is off
+InsertOk               Procedure(LONG pTok),BYTE,virtual                               ! 1 = a NEW line may be written in front of the line of token pTok: the line above it or that line is editable
+GenIntact              Procedure(StringTheory pWhy),BYTE,virtual                       ! 1 = every generated line of the original is in the current text, in order, byte for byte; 0 = not, and pWhy says where
+BracketStep            Procedure(LONG pIx),LONG,virtual                                ! 1 for an opening ( [ or {, -1 for a closing ) ] or }, 0 for anything else - a literal holding one included
+ArgCount               Procedure(LONG pOpen),LONG,virtual                              ! the items of the bracket at pOpen: 0 for an empty pair, -1 when it opens none or does not close
+ArgSlotOf              Procedure(LONG pTok, *LONG pOpen),LONG,virtual                  ! which item of the innermost bracket round it token pTok is in, 1 on; pOpen = that bracket. 0 = in no bracket on its statement
+IsMemberDot            Procedure(LONG pIx),BYTE,virtual                                ! the token at pIx is a '.' that joins a member to what is before it, not one that ends a block
+NameRefAt              Procedure(LONG pTok, STRING pNameU, *LONG pDot),LONG,virtual    ! the token at pTok and the plain name pNameU: 1 the name, 2 the root of a merged member (pDot the dot), -1 a member of something else, 0 none
 CheckLevels            Procedure(),virtual                                             ! warn if levels go -ve (mismatched "end")
 FindFirstTokOnLine     Procedure(LONG pLineNumber),LONG,virtual                        ! returns tokNumber or 0 if fails
 !FindLastTokOnLine      Procedure(LONG pLineNumber),LONG,virtual ! returns tokNumber or 0 if fails
@@ -179,6 +287,10 @@ MoveToks               Procedure(LONG pSrc, LONG pDst, LONG pNumToMove),LONG,pro
 
 GetTok                 Procedure(LONG pTokNumber),STRING,proc,virtual
 BufColOne              Procedure(),LONG,virtual                                        ! the buffered token stands in column 1 - no trivia in front, or trivia ending at a line feed (a folded OMIT block)
+IsContRow              Procedure(LONG pIx),BYTE,virtual                                ! the token at pIx is the first of a row that a '|' carries on from the row above
+IsQLabel               Procedure(LONG pIx),BYTE,virtual                                ! the token at pIx is a '?' in column 1 with a TAB after it: a label, not the debug mark
+IsDebugText            Procedure(STRING pLine),BYTE,virtual                            ! the text of a line begins with the '?' that makes it a debug line
+IsDebugMark            Procedure(LONG pIx, LONG pCol),BYTE,virtual                     ! the token at pIx, in column pCol, is the '?' that makes its line a debug line
 GetTok                 Procedure(LONG pTokNumber, StringTheory pStrBefore, StringTheory pTok),virtual
 GetTokStartPos         Procedure(LONG pTokNumber), LONG,virtual                        ! find the start position of this token in the string
 SetTok                 Procedure(long pTokNumber,STRING pValue,<string pStrBefore>),virtual
@@ -200,7 +312,8 @@ SetStrBefore           Procedure(long pTokNumber, string pStrBefore),virtual
 AddTok                 Procedure(long pTokNumber=0,STRING pValue,<string pStrBefore>),virtual
 AddTok                 Procedure(long pTokNumber=0,*STRING pValue,<string pStrBefore>),virtual
 DeleteTok              Procedure(long pTokNumber), virtual
-DeleteToks             Procedure(long pStart, long pEnd), virtual
+DeleteToks             Procedure(long pStart, long pEnd, byte pRaw=0), virtual         ! pRaw = 1: other text goes in at once, so the two sides are not parted here
+PartWords              Procedure(LONG pIx),virtual                                     ! one blank in front of the token when it would run into the word before it
 
 GetCurrentLine         Procedure(StringTheory pSt,LONG pPos),STRING,virtual
 

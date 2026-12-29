@@ -105,6 +105,7 @@ y   long,auto
   self.curGroup     = 0
   self.lastUsed     = ''
   self.appliedStyle = ''
+  self.ungroupedOff = 0
   self.defaultStyle = ''    ! cleared with the styles it names - a second load must not
   self.styleFromDefault = 0 !   inherit the previous file's default
   self.deferPhase   = 0     ! FreeAll must not leave a load stuck in the deferred phase
@@ -143,6 +144,7 @@ x         long,auto
 pos       long,auto
 inHeader  long
 pending   long ! continuation in progress
+hdrBad    long ! HdrWord verdict: a METAVARS line that tries to name a metavar GROUP or LASTUSED
 accLine   long ! rule-file line the accumulated logical line started on
 line      StringTheory
 acc       StringTheory
@@ -186,6 +188,7 @@ up        StringTheory
       cycle
     end
 
+    do HdrWord
     if up._DataEnd > 8 and up.valuePtr[1 : 8] = 'BUILTIN '
       inHeader = false
       self.ParseBuiltinLine(acc, accLine)
@@ -196,6 +199,9 @@ up        StringTheory
       self.ParseAssumeLine(acc, accLine)                                         ! allowed in or out of the METAVARS header
     elsif up._DataEnd > 8 and up.valuePtr[1 : 8] = 'TYPESET '
       self.ParseTypeSetLine(acc, accLine)                                        ! allowed in or out of the METAVARS header
+    elsif hdrBad                                                                 ! said, and nothing is opened or declared
+      self.AddIssue(accLine, vr:sevError, 'GROUP and LASTUSED begin a line of their own, so a metavar cannot have either name - ' & |
+                    'give the metavar another name: ' & acc.getValue())
     elsif up._DataEnd > 6 and up.valuePtr[1 : 6] = 'GROUP '                      ! opens a group (implicitly closes an open one)
       inHeader = false                                                           !     NB: GROUP/ENDGROUP/STYLE/LASTUSED are effectively reserved
       self.CloseGroup(accLine)                                                   !     first words - a METAVAR cannot be named after them
@@ -246,8 +252,8 @@ up        StringTheory
       inHeader = false                                                           ! An OLDER engine does not know the word and lands in the
       self.ParseNeedBuildLine(acc, accLine)                                      ! unrecognised-line error below = refuses to load, which is
                                                                                  ! the point: a rule file using a newer replacement fold or
-                                                                                 ! guard would otherwise MIS-EMIT silently on an old exe (the
-                                                                                 ! EXPREND lesson, but general - no canary rule needed).
+                                                                                 ! guard would otherwise MIS-EMIT silently on an old exe -
+                                                                                 ! true of any new word, so no canary rule is needed.
     elsif up._DataEnd > 9 and up.valuePtr[1 : 9] = 'LASTUSED '                   ! profile-file marker (stored for VitStyle; inert here)
       if self.inUserLoad                                                         ! profile-file marker, not a user-rulefile line
         self.AddIssue(accLine, vr:sevError, 'LASTUSED belongs in the profile file, not a user rulefile')
@@ -263,10 +269,10 @@ up        StringTheory
         ! Point at the actual defect instead of listing everything the line is not.
         self.AddIssue(accLine, vr:sevError, 'unbalanced quote hides the ==> on this line (an odd number of quotes means one is unterminated): ' & acc.getValue())
       else
-        self.AddIssue(accLine, vr:sevError, 'unrecognised line (no ==>, and not one of '                                & |
-                      'BUILTIN/ASSUME/TYPESET/GROUP/ENDGROUP/STYLE/DEFAULTSTYLE/THOROUGH/LASTUSED/NEEDBUILD/METAVARS, ' & |
-                      'nor inside a METAVARS block): ' & acc.getValue())                                                  ! the list must name EVERY keyword a line could have been, or the message
-                                                                                                                          !   sends the reader looking for a typo in the four it forgot to mention
+        self.AddIssue(accLine, vr:sevError, 'unrecognised line (no ==>, and not one of '                                         & |
+                      'BUILTIN/ASSUME/TYPESET/GROUP/ENDGROUP/STYLE/DEFAULTSTYLE/SETTINGS/THOROUGH/LASTUSED/NEEDBUILD/METAVARS, ' & |
+                      'nor inside a METAVARS block): ' & acc.getValue())                                                           ! the list must name EVERY keyword a line could have been, or the message
+                                                                                                                                   !   sends the reader looking for a typo in the four it forgot to mention
       end
     end
   end
@@ -275,6 +281,35 @@ up        StringTheory
   end
   self.CloseGroup(accLine)                                                       ! EOF closes an open group (runs its REVERSE expansion)
   return self.ErrorCount()
+
+! ---- Inside the METAVARS block a line of names that ends in a type is a metavar line. One that
+!      starts with GROUP or LASTUSED reads as that line instead - `group ANYVAR` would open a group
+!      called ANYVAR and declare nothing. So a line there that starts with either word, has no
+!      comma or bracket, and ends in a word the loader knows as a type - EXPR, ARGS, LITERAL,
+!      CONST, ANYVAR, a built-in data type or a TYPESET name - is refused, and the message names
+!      the two words. A last word that is a class name cannot be told from a group's name, and
+!      that line is still a GROUP line. ----
+HdrWord routine
+  data
+hw  long,auto
+  code
+  hdrBad = 0
+  if ~inHeader then exit.
+  if ~(up._DataEnd > 6 and up.valuePtr[1 : 6] = 'GROUP ') and ~(up._DataEnd > 9 and up.valuePtr[1 : 9] = 'LASTUSED ') then exit.
+  if up.findByte(44) or up.findByte(40) then exit. ! ',' or '(' - an attribute: a GROUP line  ! <comma>
+  hw = up._DataEnd
+  loop while hw > 0 and up.valuePtr[hw] <> ' '
+    hw -= 1
+  end
+  if hw >= up._DataEnd then exit.                  ! nothing after the last space
+  case up.valuePtr[hw + 1 : up._DataEnd]
+  of 'EXPR' orof 'ARGS' orof 'LITERAL' orof 'CONST' orof 'ANYVAR'
+    hdrBad = 1
+  else
+    if up.findChars(' ' & up.valuePtr[hw + 1 : up._DataEnd] & ' ', 1,, mvBuiltinTypes) or self.FindTypeSet(up.valuePtr[hw + 1 : up._DataEnd])
+      hdrBad = 1
+    end
+  end
 
 ! ------------------------------------------------------------------------------------
 VitRules.ParseMetaVarLine Procedure(StringTheory pLine, LONG pLineNo)
@@ -395,6 +430,11 @@ optTxt   StringTheory
   end
   repTxt.setValue(pLine.valuePtr[sepPos+3 : pLine._DataEnd])
   repTxt.trim()
+  ! a rule has one ==> between its pattern and its replacement: a second one would be written into the code
+  if self.PosOutsideQuotes(repTxt, '==>')
+    self.AddIssue(pLineNo, vr:sevError, 'this rule line has two ==> - a rule has one, between the pattern and the replacement: ' & pLine.getValue())
+    return
+  end
 
   ! split replacement text from trailing options
   optPos = self.FindOptionStart(repTxt)
@@ -442,9 +482,9 @@ optTxt   StringTheory
                                                                                                             !   keyword is the legal spelling, not a
                                                                                                             !   lost operand: the comma proves it was
                                                                                                             !   deliberate
-      self.AddIssue(pLineNo, vr:sevError, 'rule option ' & upper(optTxt.sub(1, optEnd - optPos))       & |
-                    ' sits where an OPERAND belongs - ' & clip(kwU.getValue()) & ' takes one, so the'  & |
-                    ' replacement would silently become "' & repTxt.getValue() & '". Write the option' & |
+      self.AddIssue(pLineNo, vr:sevError, 'rule option ' & upper(optTxt.sub(1, optEnd - optPos))         & |
+                    ' sits where an OPERAND belongs - ' & clip(kwU.getValue()) & ' takes one, so the'    & |
+                    ' replacement would silently become "' & self.Quoted(repTxt) & '". Write the option' & |
                     ' after a comma if that is what you meant.')
       return
     end
@@ -472,7 +512,7 @@ optTxt   StringTheory
     if repTxt._DataEnd and kwU._DataEnd and kwU.getValue() = 'THEN' and ~ptThen
       self.AddIssue(pLineNo, vr:sevError, 'rule option ' & upper(optTxt.sub(1, optEnd - optPos))        & |
                     ' follows THEN, which must be followed by a statement - the replacement would be "' & |
-                    repTxt.getValue() & '", an IF with nothing in it.')
+                    self.Quoted(repTxt) & '", an IF with nothing in it.')
       return
     end
     if repTxt._DataEnd
@@ -480,8 +520,8 @@ optTxt   StringTheory
       of 61 orof 43 orof 45 orof 42 orof 47 orof 38 orof 60 orof 62 orof 126 orof 40 orof 91 orof 94 orof 37 ! = + - * / & < > ~ ( [ ^ %
         self.AddIssue(pLineNo, vr:sevError, 'rule option ' & upper(optTxt.sub(1, optEnd - optPos))    & |
                       ' sits where an OPERAND belongs - the replacement would silently truncate to "' & |
-                      repTxt.getValue() & '". The option words are read as options wherever they'     & |
-                      ' appear at bracket depth 0, so rename the identifier: ' & pLine.getValue())
+                      self.Quoted(repTxt) & '". The option words are read as options wherever they'   & |
+                      ' appear at bracket depth 0, so rename the identifier: ' & self.Quoted(pLine))
         return
       end
     end
@@ -497,9 +537,9 @@ optTxt   StringTheory
       of 'AND' orof 'OR' orof 'XOR' orof 'NOT'
         self.AddIssue(pLineNo, vr:sevError, 'rule option ' & upper(optTxt.sub(1, optEnd - optPos)) & |
                       ' sits where an OPERAND belongs - ' & kwU.getValue() & ' takes one, so the'  & |
-                      ' replacement would silently truncate to "' & repTxt.getValue() & '". The'   & |
+                      ' replacement would silently truncate to "' & self.Quoted(repTxt) & '". The' & |
                       ' option words are read as options wherever they appear at bracket depth 0,' & |
-                      ' so rename the identifier: ' & pLine.getValue())
+                      ' so rename the identifier: ' & self.Quoted(pLine))
         return
       end
     end
@@ -817,6 +857,13 @@ nmSt      StringTheory ! NAME(x) value while it is validated
       self.rules.bparmQ.value &= NULL
       cycle                                          ! so no bparmQ row for it
     end
+    if upper(self.rules.builtinName) = 'AUTOCHECK' and upper(self.rules.bparmQ.name) = 'FILLS'
+      if self.rules.bparmQ.value &= NULL
+        self.AddIssue(pLineNo, vr:sevError, 'FILLS() is empty - write Name(2, 3) or Class.Method(1)')
+      else
+        self.FillsCheck(self.rules.bparmQ.value, pLineNo)
+      end
+    end
     add(self.rules.bparmQ)
   end
   add(self.rules)
@@ -870,7 +917,7 @@ haveNote  long
 
     of 'WHERE'
       if haveWhere
-        self.AddIssue(pLineNo, vr:sevError, 'only one WHERE guard per rule in v1')
+        self.AddIssue(pLineNo, vr:sevError, 'only one WHERE guard per rule')
         return
       end
       haveWhere = true
@@ -938,7 +985,7 @@ haveNote  long
 
     of 'NOTE'
       if haveNote
-        self.AddIssue(pLineNo, vr:sevError, 'only one NOTE per rule in v1')
+        self.AddIssue(pLineNo, vr:sevError, 'only one NOTE per rule')
         return
       end
       haveNote = true
@@ -1073,6 +1120,10 @@ val       StringTheory
   if up._DataEnd > 10 and up.valuePtr[1 : 10] = 'MARKSSAFE(' then self.rules.guardCT = vr:ctMarksSafe; x = 10.
   if up._DataEnd > 9 and up.valuePtr[1 : 9] = 'NOCONCAT('  then self.rules.guardCT = vr:ctNoConcat; x = 9.
   if up._DataEnd > 8 and up.valuePtr[1 : 8] = 'ISWHOLE('   then self.rules.guardCT = vr:ctWhole;    x = 8.
+  if up._DataEnd > 12 and up.valuePtr[1 : 12] = 'ISOWNOBJECT(' then self.rules.guardCT = vr:ctOwnObject; x = 12.
+  if up._DataEnd > 9 and up.valuePtr[1 : 9] = 'ISNOTREF(' then self.rules.guardCT = vr:ctNotRef; x = 9.
+  if up._DataEnd > 13 and up.valuePtr[1 : 13] = 'ISNOTUSTRING(' then self.rules.guardCT = vr:ctNotUstring; x = 13.
+  if up._DataEnd > 12 and up.valuePtr[1 : 12] = 'ISNOTBUFFER(' then self.rules.guardCT = vr:ctNotBuffer; x = 12.
   if up._DataEnd > 8 and up.valuePtr[1 : 8] = 'ISCONST('   then self.rules.guardCT = vr:ctConst;   x = 8.
   if up._DataEnd > 10 and up.valuePtr[1 : 10] = 'ISLITERAL(' then self.rules.guardCT = vr:ctLiteral; x = 10.
   if up._DataEnd > 6 and up.valuePtr[1 : 6] = 'ISVAR('     then self.rules.guardCT = vr:ctVar;     x = 6.
@@ -1085,13 +1136,15 @@ val       StringTheory
   if up._DataEnd > 7 and up.valuePtr[1 : 7] = 'ISBYTE('    then self.rules.guardCT = vr:ctByte;    x = 7. ! one integer literal 0-255
   if up._DataEnd > 10 and up.valuePtr[1 : 10] = 'ISONECHAR(' then self.rules.guardCT = vr:ctOneChar; x = 10. ! provably one character: s[i], or a STRING(1)
   if up._DataEnd > 10 and up.valuePtr[1 : 10] = 'ISNONNULL(' then self.rules.guardCT = vr:ctNonNull; x = 10. ! a string variable with a first character
+  if up._DataEnd > 10 and up.valuePtr[1 : 10] = 'NOOWNCALL(' then self.rules.guardCT = vr:ctNoOwn; x = 10. ! calls no method of what another name holds
+  if up._DataEnd > 12 and up.valuePtr[1 : 12] = 'NOLATERCALL(' then self.rules.guardCT = vr:ctNoLater; x = 12. ! nothing called after it can change it
   if self.rules.guardCT
     closePos = self.MatchingParen(pText, x)
     if ~closePos
       self.AddIssue(pLineNo, vr:sevError, 'unmatched ( in WHERE class test')
       return
     end
-    if closePos > x + 1                                        ! empty parens: no name, and no slice to take
+    if closePos > x + 1                                                          ! empty parens: no name, and no slice to take
       mvName.setValue(pText.valuePtr[x+1 : closePos-1])
     else
       mvName.free()
@@ -1142,7 +1195,7 @@ val       StringTheory
       self.AddIssue(pLineNo, vr:sevError, 'unmatched ( in WHERE function')
       return
     end
-    if closePos > x + 1                                        ! empty parens: no name, and no slice to take
+    if closePos > x + 1                                                          ! empty parens: no name, and no slice to take
       mvName.setValue(pText.valuePtr[x+1 : closePos-1])
     else
       mvName.free()
@@ -1160,7 +1213,8 @@ val       StringTheory
            'Pure()/isCaseNeutral()/isCallFree()/isBoolExpr()/isSpaceless()/isByte()/isOneChar()/isNonNull()/' & |
            'returnsRef()/returnsValue()/'                                                                     & |
            'isNotNumber()/isPlain()/marksSafe()/noConcat()/'                                                  & |
-           'isWhole()')
+           'isWhole()/isOwnObject()/isNotBuffer()/isNotUstring()/isNotRef()/'                                 & |
+           'noOwnCall()/noLaterCall()')
       return
     end
     mvName.setValue(pText.valuePtr[startPos : x-1])
@@ -1214,6 +1268,21 @@ val       StringTheory
     self.rules.guardKind = vr:guardCompare
     return
   end
+  ! a second name of the rule in the literal's place: the texts the two names matched are compared
+  if x <= pText._DataEnd and pText.valuePtr[x] <> '''' and ~self.rules.guardFunc
+    val.setValue(pText.valuePtr[x : pText._DataEnd])
+    val.trim()
+    if self.FindMetaVar(val.getValue())
+      ! the second name is a use of it too
+      get(self.metaVars, self.FindMetaVar(val.getValue()))
+      if ~errorcode() then self.metaVars.usedCount += 1 ; put(self.metaVars).
+      self.rules.guardFunc = vr:gfSame
+      self.rules.guardVal &= new STRING(val._DataEnd)
+      self.rules.guardVal  = val.getValue()
+      self.rules.guardKind = vr:guardCompare
+      return
+    end
+  end
   if x > pText._DataEnd or pText.valuePtr[x] <> ''''
     self.AddIssue(pLineNo, vr:sevError, 'WHERE comparison value must be a quoted literal')
     return
@@ -1232,9 +1301,9 @@ val       StringTheory
       if val.valuePtr[vx] <> ''''
         vx += 1
       elsif vx < val._DataEnd and val.valuePtr[vx + 1] = ''''
-        vx += 2                                                ! '' - an escaped quote, still inside the literal
+        vx += 2                                                                  ! '' - an escaped quote, still inside the literal
       else
-        break                                                  ! the closing quote
+        break                                                                    ! the closing quote
       end
     end
     if vx > val._DataEnd
@@ -1251,7 +1320,7 @@ val       StringTheory
     self.rules.guardVal &= new STRING(val._DataEnd)
     self.rules.guardVal  = val.getValue()
   else
-    self.rules.guardVal &= NULL                                ! fixed STRING cannot hold '': NULL guardVal means empty literal
+    self.rules.guardVal &= NULL                                                  ! fixed STRING cannot hold '': NULL guardVal means empty literal
   end
   self.rules.guardKind = vr:guardCompare
   return
@@ -1307,6 +1376,7 @@ AddSeg routine
   clear(self.rules.noteQ)
   if seg.valuePtr[1] = ''''
     seg.unquote('''')
+    seg.replace('''''', '''')                                       ! a quote inside the text is written doubled in the rule file: the note carries one
     if ~seg._DataEnd
       self.AddIssue(pLineNo, vr:sevWarn, 'empty literal in NOTE contributes nothing - ignored')
       exit
@@ -1410,6 +1480,8 @@ id          LONG               !     ruleId (for the message)
 grpRow      LONG
 patN        STRING(600)        !     600-char cap: a truncated-equal pair still flags (rare, safe side)
 repN        STRING(600)
+fwdN        STRING(1300)       !     pattern then replacement, metavars numbered in order of appearance (NormalizePair)
+bwdN        STRING(1300)       !     replacement then pattern, numbered the same way: equal to another rule's fwdN = its inverse
           END
 sMembers  StringTheory         ! style member validation
 ! #Removed as not used: memNm     StringTheory
@@ -1423,8 +1495,7 @@ i2        long,auto
 j2        long,auto
 idA       long,auto
 grpA      long,auto
-patA      STRING(600),AUTO
-repA      STRING(600),AUTO
+fwdA      STRING(1300),AUTO
 chcA      STRING(vr:maxName),AUTO
 pairOK    BYTE,AUTO
 nameQ     QUEUE                   ! rule NAMEs, for the duplicate check
@@ -1512,7 +1583,7 @@ nPrev     STRING(vr:maxName),AUTO
           do CheckLateDecl
         end
       end
-      ! spec v0.3: ';' in a pattern = statement boundary - placement checks
+      ! ';' in a pattern = statement boundary - placement checks
       bDepth = 0
       loop t = 1 to records(self.workQ)
         get(self.workQ, t)
@@ -1560,6 +1631,13 @@ nPrev     STRING(vr:maxName),AUTO
           get(self.metaVars, self.rules.guardQ.mvx)
           self.AddIssue(self.rules.ruleId, vr:sevError, 'WHERE uses metavar not present in pattern: ' & clip(self.metaVars.name))
         end
+        if self.rules.guardQ.func = vr:gfSame and not self.rules.guardQ.val &= NULL
+          ! and the second name of `WHERE a <> b`
+          m = self.FindMetaVar(self.rules.guardQ.val)
+          if m and m <= 500 and patSet[m] <> '1'
+            self.AddIssue(self.rules.ruleId, vr:sevError, 'WHERE uses metavar not present in pattern: ' & clip(self.rules.guardQ.val))
+          end
+        end
       end
     end
     if not self.rules.noteQ &= NULL
@@ -1599,6 +1677,7 @@ nPrev     STRING(vr:maxName),AUTO
         end
         sMembers.trim()
         if ~sMembers._DataEnd then cycle.
+        if sMembers.getValue() = '*' then cycle.                                         ! -* names no group: it turns every one of them off
         m = self.FindGroup(sMembers.getValue())
         if ~m
           if sIsProf
@@ -1633,7 +1712,7 @@ nPrev     STRING(vr:maxName),AUTO
     end
   end
 
-  ! ---- inverse-pair detection (anti-ping-pong, layer 2) ----
+  ! ---- inverse-pair detection: two rules that would undo each other on every pass ----
   ! Two rules that are exact textual inverses converge only if selection can never
   ! activate both together: they must sit in two DIFFERENT groups of ONE choice.
   ! Anywhere else (both ungrouped, one ungrouped, same group, different choices)
@@ -1670,6 +1749,10 @@ nPrev     STRING(vr:maxName),AUTO
          'rule ' & nq.id & ': replacement CONTAINS its own pattern - each pass re-wraps its own output (never converges); restructure the replacement or verify a guard breaks the cycle')
     end
     if nq.patN = nq.repN then cycle.                                                     ! degenerate; not an inverse-pair candidate
+    self.NormalizePair(normA, 0)
+    nq.fwdN   = normA.getValue()
+    self.NormalizePair(normA, 1)
+    nq.bwdN   = normA.getValue()
     add(nq)
   end
   loop i2 = 1 to records(nq) - 1
@@ -1677,11 +1760,10 @@ nPrev     STRING(vr:maxName),AUTO
 ! #Unused assignment (never read):     rowA = nq.row
     idA  = nq.id
     grpA = nq.grpRow
-    patA = nq.patN
-    repA = nq.repN
+    fwdA = nq.fwdN
     loop j2 = i2 + 1 to records(nq)
       get(nq, j2)
-      if nq.patN <> repA or nq.repN <> patA then cycle.
+      if nq.bwdN <> fwdA then cycle.                                                     ! not this rule turned round - whatever its metavars are called
       pairOK = 0
       if grpA and nq.grpRow and grpA <> nq.grpRow                                        ! different groups...
         get(self.groups, grpA)
@@ -1804,14 +1886,14 @@ crlf  EQUATE('<13,10>')
   end
   loop m = 1 to records(self.assumes)
     get(self.assumes, m)
-    pOut.append('  ASSUME ' & clip(self.assumes.namePat) & choose(self.assumes.isPrefix, '*', '') & |
+    pOut.append('  ASSUME ' & clip(self.assumes.namePat) & choose(~self.assumes.isPrefix, '', '*') & |
                 ' -> ' & clip(self.assumes.typeName) & crlf)
   end
   loop m = 1 to records(self.typeSets)
     get(self.typeSets, m)
     pOut.append('  TYPESET ' & clip(self.typeSets.name) & ' =' & clip(self.typeSets.members.getValue()) & crlf)
   end
-  loop m = 1 to records(self.groups)                                            ! S1 selection constructs
+  loop m = 1 to records(self.groups)                                            ! the groups, choices and styles
     get(self.groups, m)
     line.setValue('  GROUP ' & clip(self.groups.name) & choose(self.groups.isUser = 1, ' (user)', ''))
     if self.groups.choiceName then line.append(', CHOICE(' & clip(self.groups.choiceName) & ')').
@@ -1899,7 +1981,8 @@ crlf  EQUATE('<13,10>')
             get(self.metaVars, self.rules.guardQ.mvx)
             pOut.append('  where: ' & choose(self.rules.guardQ.ct, 'isConst', 'isLiteral', 'isVar', 'isSimple', 'isPure', |
                         'isCaseNeutral', 'isCallFree', 'isBoolExpr', 'isSpaceless', 'isByte', 'isOneChar', 'isNonNull',   |
-                        'returnsRef', 'returnsValue', 'isNotNumber', 'isPlain', 'marksSafe', 'noConcat', 'isWhole') &     |                                                                 ! one name per vr:ct value, in equate order. CHOOSE
+                        'returnsRef', 'returnsValue', 'isNotNumber', 'isPlain', 'marksSafe', 'noConcat', 'isWhole',       |                                                                 ! one name per vr:ct value, in equate order. CHOOSE
+                        'isOwnObject', 'isNotBuffer', 'isNotUstring', 'isNotRef', 'noOwnCall', 'noLaterCall') &           |
                         '(' & clip(self.metaVars.name) & ')' & crlf)                                                      !   returns its LAST expression when the index is out of range - silently - so a value with no name
                                                                                                                           !   here would print under the last name. The IR dump is what a human reads to check what a rule MEANS.
           elsif self.rules.guardQ.kind = vr:guardCompare
@@ -1908,9 +1991,9 @@ crlf  EQUATE('<13,10>')
             if self.rules.guardQ.func = vr:gfFold  then line.append('fold(').
             if self.rules.guardQ.func = vr:gfLen   then line.append('len(').
             line.append(clip(self.metaVars.name))
-            if self.rules.guardQ.func then line.append(')').
+            if inrange(self.rules.guardQ.func, vr:gfFold, vr:gfLen) then line.append(')').
             line.append(choose(self.rules.guardQ.op = vr:opEq, ' = ', ' <<> '))
-            if self.rules.guardQ.func = vr:gfLen                                ! len: bare integer, unquoted
+            if inrange(self.rules.guardQ.func, vr:gfLen, vr:gfSame)             ! len: bare integer, unquoted; a second name as it is
               if not self.rules.guardQ.val &= NULL then line.append(self.rules.guardQ.val).
             else
               line.append('''')
@@ -2001,6 +2084,15 @@ VitRules.AddIssue Procedure(LONG pLine, BYTE pSev, STRING pMsg)
   self.issues.sev    = pSev
   self.issues.msg    = pMsg
   add(self.issues)
+
+! ------------------------------------------------------------------------------------
+! The text of a rule as a message quotes it: past 80 characters it is cut and ends in ..., so that a long
+! rule leaves room in the message (vr:maxMsg) for the whole reason.
+! ------------------------------------------------------------------------------------
+VitRules.Quoted Procedure(StringTheory pSt)
+  code
+  if pSt._DataEnd > 80 then return pSt.sub(1, 77) & '...'.
+  return pSt.getValue()
 
 ! ------------------------------------------------------------------------------------
 ! Do the brackets of one side of a rule match up? Every ( and [ outside quotes needs its own
@@ -2190,6 +2282,65 @@ VitRules.TakesOperand Procedure(STRING pWord)
     return true
   end
   return false
+
+! ------------------------------------------------------------------------------------
+! AutoCheck's FILLS(...): entries apart by spaces, each a name - a label, or two joined by a dot - then in
+! brackets the positions of the arguments it fills, whole numbers 1 to 99 apart by commas (spaces alone between
+! two numbers are not enough). Any other text
+! is an error on the line, as an unknown parameter text is, and the run does not start.
+! ------------------------------------------------------------------------------------
+VitRules.FillsCheck Procedure(*STRING pV, LONG pLineNo)
+x    long,auto
+n    long,auto
+s    long,auto
+d    long,auto
+bad  byte
+  code
+  n = len(clip(pV))
+  x = 1 ; s = 1
+  loop
+    loop while x <= n and (pV[x] = ' ' or pV[x] = ',')
+      x += 1
+    end
+    if x > n then break.
+    s = x
+    loop while x <= n
+      if pV[x] <> '.' and ~self.IsLabelChar(pV[x]) then break.
+      x += 1
+    end
+    if x = s or pV[s] = '.' or pV[x - 1] = '.' then bad = 1 ; break.
+    if x > n then bad = 1 ; break.
+    if pV[x] <> '(' then bad = 1 ; break.
+    x += 1
+    d = 0
+    loop
+      loop while x <= n and (pV[x] = ' ' or pV[x] = ',')
+        x += 1
+      end
+      if x > n then bad = 1 ; break.
+      if pV[x] = ')' then break.
+      if pV[x] < '0' or pV[x] > '9' then bad = 1 ; break.
+      if pV[x] = '0' then bad = 1 ; break.
+      x += 1
+      if x <= n
+        if pV[x] >= '0' and pV[x] <= '9' then x += 1.
+      end
+      if x <= n
+        if pV[x] >= '0' and pV[x] <= '9' then bad = 1 ; break.
+      end
+      loop while x <= n and pV[x] = ' '
+        x += 1
+      end
+      if x <= n
+        if pV[x] <> ',' and pV[x] <> ')' then bad = 1 ; break.
+      end
+      d += 1
+    end
+    if bad then break.
+    if ~d then bad = 1 ; break.
+    x += 1
+  end
+  if bad then self.AddIssue(pLineNo, vr:sevError, 'FILLS() not understood near: ' & pV[s : n] & ' - write Name(2, 3) or Class.Method(1)').
 
 ! ------------------------------------------------------------------------------------
 VitRules.MatchingParen Procedure(StringTheory pSt, LONG pOpenPos)
@@ -2760,7 +2911,7 @@ key     STRING(40),AUTO
     end
     ! A KEY WITH NOTHING AFTER ITS '='. The setting WAS asked for, so the run STOPS rather than
     ! guess: dropping the key applies a DIFFERENT layout from the one the line asked for, and
-    ! says nothing about it. Ruled 17 Sep 2026. The message NAMES the key, because a profile
+    ! says nothing about it. The message NAMES the key, because a profile
     ! line can carry eighteen of them and the eye does not find the blank one on its own.
     if eqp >= full._DataEnd
       self.AddIssue(pLineNo, vr:sevError,                                                      |
@@ -2938,13 +3089,13 @@ patSet   STRING(1),DIM(500)
     end
     ! A replacement that ends in an operator - AND, OR, XOR, NOT, or one of = + - * / & < > ~ ^ % -
     ! ends where an operand must follow, as the start of a longer condition does. Its twin is
-    ! mirrored WITHOUT the ';' below (ruled 4 Nov 2026). That ';' asserts that the statement ends
+    ! mirrored WITHOUT the ';' below. That ';' asserts that the statement ends
     ! there, which it never can after an operator, so the twin would never match. The operator does
     ! the same job: what follows it is always an operand, so the twin cannot match the front of a
     ! longer operand, and it matches exactly where the forward rule could have written its
     ! replacement. The twin then has the shape of its forward rule: an option after a word
     ! operator loads because the pattern ends in that word too.
-    ! A keyword that must be followed by an operand ends the same way (ruled 4 Nov 2026): IF and
+    ! A keyword that must be followed by an operand ends the same way: IF and
     ! ELSIF take a condition, WHILE and UNTIL a condition, CASE and EXECUTE an expression, OF and
     ! OROF a value, TO and BY a LOOP bound, DO and GOTO a label - no statement ends straight after
     ! one. RETURN, CYCLE and BREAK are not in it: their operand may be left out, so a statement
@@ -2984,7 +3135,7 @@ patSet   STRING(1),DIM(500)
     ! The new REPLACEMENT is the source's pattern. When it ends in a word that takes an operand
     ! (TakesOperand) and an option follows, the loader cannot tell the option from the operand,
     ! and refuses it unless a comma comes first - the spelling that says it is an option. The
-    ! option is the source rule's own, so the twin writes that comma (ruled 4 Nov 2026): after
+    ! option is the source rule's own, so the twin writes that comma: after
     ! RETURN, CYCLE or BREAK, whose operand may be left out, always; after any other such word
     ! when the twin's pattern carries no ';' (revOp), so the operand that follows it in the source
     ! is still there after the twin's edit. With a ';' the twin would leave that word at the end
@@ -3218,6 +3369,61 @@ t   long,auto
   end
 
 ! ------------------------------------------------------------------------------------
+! Canonical text of the CURRENT rule as a pair, for the inverse-pair lint: its pattern, ' ==> ',
+! its replacement - or the replacement first when pRepFirst is set. A metavar is written as its
+! number in order of first appearance across the two parts, with its kind and type, never its
+! name: `f(w) ==> g(w)` and `g(w1) ==> f(w1)` are the same pair turned round whatever the two
+! metavars are called, while a LITERAL metavar and an EXPR one stay different. The rest is
+! written as NormalizeParts writes it. Leaves workQ on the part written last.
+! ------------------------------------------------------------------------------------
+VitRules.NormalizePair Procedure(StringTheory pOut, BYTE pRepFirst)
+part  long,auto
+t     long,auto
+k     long,auto
+fnd   long,auto
+nSeen long
+seen  long,dim(64) ! the metavars met so far, in order: a rule with more is written by name from there on
+  code
+  pOut.free()
+  loop part = 1 to 2
+    if part = 2 then pOut.append(' ==> ').
+    if (part = 1 and ~pRepFirst) or (part = 2 and pRepFirst)
+      self.workQ &= self.rules.patQ
+    else
+      self.workQ &= self.rules.repQ
+    end
+    if self.workQ &= NULL then cycle.
+    loop t = 1 to records(self.workQ)
+      get(self.workQ, t)
+      if t > 1 then pOut.append(' ').
+      if self.workQ.mvx
+        fnd = 0
+        loop k = 1 to nSeen
+          if seen[k] = self.workQ.mvx then fnd = k ; break.
+        end
+        if ~fnd and nSeen < 64
+          nSeen += 1
+          seen[nSeen] = self.workQ.mvx
+          fnd = nSeen
+        end
+        get(self.metaVars, self.workQ.mvx)
+        if fnd
+          pOut.append('%' & fnd & ':' & self.metaVars.kind & ':' & upper(clip(self.metaVars.typeName)))
+        else
+          pOut.append('%' & upper(clip(self.metaVars.name)))
+        end
+        if not self.workQ.mvTail &= NULL then pOut.append('.' & upper(clip(self.workQ.mvTail))).
+      elsif not self.workQ.tok &= NULL
+        if self.workQ.tok[1] = ''''
+          pOut.append(clip(self.workQ.tok))
+        else
+          pOut.append(upper(clip(self.workQ.tok)))
+        end
+      end
+    end
+  end
+
+! ------------------------------------------------------------------------------------
 ! The one active-set test every executor uses (VitEngine.RunPass, VitRewrite.ApplyAll,
 ! VitMatch.MatchAll). Row 0 = ungrouped = always active. Unknown rows fail OPEN so a
 ! stale groupId can never silently disable a rule.
@@ -3228,7 +3434,8 @@ VitRules.GroupActive Procedure(LONG pGroupRow)
   ! which they are inert, then makes ONE more pass with deferPhase 1, during which ONLY they
   ! run. Both halves live here so a rule cannot leak into the wrong phase, and an UNGROUPED
   ! rule (groupId 0) is by definition never deferred - it has no group to carry the flag.
-  if ~pGroupRow then return choose(self.deferPhase <> 1).
+  ! in no group: on, unless the style in force began with -*
+  if ~pGroupRow then return choose(self.deferPhase <> 1 and ~self.ungroupedOff).
   get(self.groups, pGroupRow)
   if errorcode() then return choose(self.deferPhase <> 1).
   if self.deferPhase = 1
@@ -3238,6 +3445,17 @@ VitRules.GroupActive Procedure(LONG pGroupRow)
   end
   return self.groups.selected
 
+
+! 1 = a rule of this group runs in this pass, selected or not: a FINAL group in the deferred pass,
+! every other (and a rule in no group) in the fixpoint. --only= asks for one rule whatever its
+! group's selection, and still runs it in its own phase.
+VitRules.GroupInPhase Procedure(LONG pGroupRow)
+  code
+  if ~pGroupRow then return choose(self.deferPhase <> 1).
+  get(self.groups, pGroupRow)
+  if errorcode() then return choose(self.deferPhase <> 1).
+  if self.groups.isFinal then return choose(self.deferPhase = 1).
+  return choose(self.deferPhase <> 1)
 ! ------------------------------------------------------------------------------------
 ! THE resolver. Layers, in order:
 !   0. file defaults - re-seeded on every call, so Resolve is idempotent and
@@ -3266,6 +3484,7 @@ knownSty StringTheory       ! the style names this file declares, for the unknow
   code
   errs0 = self.ErrorCount()
   self.appliedStyle = ''
+  self.ungroupedOff = 0
   loop g = 1 to records(self.groups)         ! layer 0: file defaults
     get(self.groups, g)
     if self.groups.choiceName
@@ -3364,7 +3583,16 @@ ApplyOneStyle routine
         list.free()                                                                  !      a slice
       end
       list.trim()
-      if list._DataEnd then self.ApplyUnpick(list.getValue(), sLine, 'style ' & clip(sName)).
+      if list._DataEnd and list.getValue() = '*'                                     ! -* = everything off: every group, and the rules and built-ins
+        loop g = 1 to records(self.groups)                                           !      in no group. The members after it turn on what the style runs
+          get(self.groups, g)
+          self.groups.selected = 0
+          put(self.groups)
+        end
+        self.ungroupedOff = 1
+      elsif list._DataEnd
+        self.ApplyUnpick(list.getValue(), sLine, 'style ' & clip(sName))
+      end
     else
       self.ApplyPick(list.getValue(), sLine, 'style ' & clip(sName))
     end
@@ -3470,7 +3698,7 @@ crlf   EQUATE('<13,10>')
     n += 1
   end
   ! a SKIPped rule never runs, so it is not one of the rules always on: counted on its own
-  pOut.append('[selection]   ungrouped rules: ' & n & ' (always on)')
+  pOut.append('[selection]   ungrouped rules: ' & n & choose(~self.ungroupedOff, ' (always on)', ' (off - the style begins with -* and runs only the groups it names)'))
   if nSkip then pOut.append(', and ' & nSkip & ' more switched off by SKIP').
   pOut.append(crlf)
   loop g = 1 to records(self.groups)
@@ -3487,7 +3715,7 @@ crlf   EQUATE('<13,10>')
 VitRules.LoadOrEmpty Procedure(StringTheory pSt, STRING pFn)
   code
   if pSt.LoadFile(pFn) then return true.
-  if pSt.winErrorCode or ~exists(pFn) then return false.
+  if pSt.winErrorCode or ~exists(pFn) or pSt.fileSize(pFn) > 0 then return false.
   pSt.Free()
   return true
 

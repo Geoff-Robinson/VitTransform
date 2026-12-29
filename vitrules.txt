@@ -1,7 +1,7 @@
 ! =====================================================================
 ! vitrules.txt - the shipped VitTransform rule file.
 !
-! Ships with VitTransform 2.0.1. The NEEDBUILD line below names the minimum
+! Ships with VitTransform 3.0.0. The NEEDBUILD line below names the minimum
 ! engine build this file needs, and the engine refuses it if it is older.
 !
 ! HOW TO USE IT
@@ -41,6 +41,7 @@
 ! The canonical numeric type classes - used by the numeric no-op rules below.
 TYPESET INT = BYTE + LONG + ULONG + SHORT + USHORT + INT64 + UINT64 + SIGNED + UNSIGNED
 TYPESET NUM = INT + DECIMAL + PDECIMAL + REAL + SREAL + BFLOAT4 + BFLOAT8
+TYPESET NUMX = INT + DECIMAL + PDECIMAL ! the numbers whose text reads back exactly: not REAL, SREAL or BFLOAT
 TYPESET STRCS = STRING + CSTRING + PSTRING ! the string-typed gate: clip-flag absorption AND the clip-in-a-condition rules.
                                           !   All three are real string types, so clip() means the same thing for each and a
                                           !   bare name is a non-blank test for each. MEMO is NOT here, and neither is any
@@ -54,6 +55,7 @@ w w1 w2 w3 w4 w5 EXPR           ! any single balanced expression
 a               ARGS            ! zero or more comma-separated arguments
 lit             LITERAL         ! a quoted string literal
 nm              NUM             ! any numeric identifier (TYPESET above) - numeric no-op rules
+nx              NUMX            ! a number whose text reads back exactly - clip() and left() of it are no-ops
 sc              STRCS           ! declared STRING, CSTRING or PSTRING - the string-typed gate
 c               CONST           ! a single integer literal - compound-assignment rules
 v               ANYVAR          ! a single identifier, no type check - ditto
@@ -174,28 +176,31 @@ st.setvalue(st.between(w,w1,w2,w3,w4,w5))   ==>  st.setBetween(w,w1,w2,w3,w4,w5,
 st.setvalue(st.between(w,w1))               ==>  st.setBetween(w,w1,,,,,true)   WHERE isPlain(st)
 ! ---------------------------------------------------------------------
 ! setValue('') is free() and a reset of the object's base64 and encoding markings, which free() keeps - a later base64Encode() or toUnicode() of a reused object could then do nothing. So it is changed where marksSafe(st): a plain local nothing marks, or any object under --ignoremarks.
-! Followed straight away by an append of a literal or a STRING variable, it is one setValue of that text: the same value and markings, and a streamed object sends its file the same old value. Not an object (setValue would copy its markings too) and not an expression, which could read st.
+! Followed straight away by an append of a literal or a STRING variable, it is one setValue of that text: the same value and markings, and a streamed object sends its file the same old value. Not an object (setValue would copy its markings too) and not an expression or the result of a call, which could read st: isCallFree(s1) asks that what is appended calls nothing.
 st.setValue(''); st.append(lit)   ==>  st.setValue(lit)
 st.setvalue('')   ==>  st.free()   WHERE marksSafe(st)
-st.setValue(''); st.append(s1)    ==>  st.setValue(s1)
+st.setValue(''); st.append(s1)    ==>  st.setValue(s1)   WHERE isCallFree(s1)
+! A line of ANOTHER object, st2.getLine(n), reads that object alone, so it is one setValue too - where the two are not one object under two names, st2 <> st and each isOwnObject(), and the line number is a constant, or one plain name that calls nothing (isCallFree) - never a member such as st._DataEnd, which the emptied object would answer differently.
+st.setValue(''); st.append(st2.getLine(c))   ==>  st.setValue(st2.getLine(c))   WHERE st2 <> st and isOwnObject(st) and isOwnObject(st2)
+st.setValue(''); st.append(st2.getLine(v))   ==>  st.setValue(st2.getLine(v))   WHERE st2 <> st and isOwnObject(st) and isOwnObject(st2) and isCallFree(v)
 ! ---------------------------------------------------------------------
 ! Wrapping a value on both sides is what enclose() is for - one call rather
 ! than a prepend and an append.
 ! clip-flag forms: a FINAL literal holding a non-blank character absorbs the clip
 ! via trimr (a blank-only one would leave the operand before it unclipped); any other final operand keeps an explicit st.clip(). Most specific first.
 ! Statement PAIRS collapse across an interior ';' statement boundary --
-! see the CheckForPrependAppend rules right after this family. Only on a plain local, isPlain(st): the in-place call keeps the object's base64 and encoding markings, which setValue() clears, and on a streamed object it changes what reaches the file - so the object must be a local of the procedure that nothing there marks, streams or hands on.
+! see the CheckForPrependAppend rules right after this family. Only on a plain local, isPlain(st): the in-place call keeps the object's base64 and encoding markings, which setValue() clears, and on a streamed object it changes what reaches the file - so the object must be a local of the procedure that nothing there marks, streams or hands on. And w must not be, on its own, the text an object holds - st.valuePtr[4 : 6], st.value, st.getValuePtr() - isNotBuffer(w): prepend() and append() take such a w by address and read it after they have moved it or freed it, where setValue() worked the whole new value out first. And what follows st.getValue() must call no method of st, noOwnCall(w): written, the value is read before that call changes it; rewritten, append() and enclose() read it after.
 ! ---------------------------------------------------------------------
-st.setValue(w & st.getValue() & w1 & lit, st:clip)   ==>  st.enclose(w, w1 & trimr(lit))   WHERE lit <> '' and isPlain(st)
+st.setValue(w & st.getValue() & w1 & lit, st:clip)   ==>  st.enclose(w, w1 & trimr(lit))   WHERE lit <> '' and isPlain(st) and noOwnCall(w1)
 st.setValue(w & st.getValue() & lit, st:clip)        ==>  st.enclose(w, trimr(lit))   WHERE lit <> '' and isPlain(st)
-st.setValue(w & st.getValue() & w1, st:clip)         ==>  st.enclose(w, w1); st.clip()   WHERE isPlain(st)
-st.setValue(w & st.getValue() & w1)                  ==>  st.enclose(w, w1)   WHERE isPlain(st)
-st.setValue(w & st.getValue(), st:clip)              ==>  st.prepend(w); st.clip()   WHERE isPlain(st)
-st.setValue(w & st.getValue())                       ==>  st.prepend(w)   WHERE isPlain(st)
-st.setValue(st.getValue() & w & lit, st:clip)        ==>  st.append(w & trimr(lit))   WHERE lit <> '' and isPlain(st)
+st.setValue(w & st.getValue() & w1, st:clip)         ==>  st.enclose(w, w1); st.clip()   WHERE isPlain(st) and noOwnCall(w1)
+st.setValue(w & st.getValue() & w1)                  ==>  st.enclose(w, w1)   WHERE isPlain(st) and noOwnCall(w1)
+st.setValue(w & st.getValue(), st:clip)              ==>  st.prepend(w); st.clip()   WHERE isPlain(st) and isNotBuffer(w)
+st.setValue(w & st.getValue())                       ==>  st.prepend(w)   WHERE isPlain(st) and isNotBuffer(w)
+st.setValue(st.getValue() & w & lit, st:clip)        ==>  st.append(w & trimr(lit))   WHERE lit <> '' and isPlain(st) and noOwnCall(w)
 st.setValue(st.getValue() & lit, st:clip)            ==>  st.append(trimr(lit))   WHERE lit <> '' and isPlain(st)
-st.setValue(st.getValue() & w, st:clip)              ==>  st.append(w); st.clip()   WHERE isPlain(st)
-st.setValue(st.getValue() & w)                       ==>  st.append(w)   WHERE isPlain(st)
+st.setValue(st.getValue() & w, st:clip)              ==>  st.append(w); st.clip()   WHERE isPlain(st) and isNotBuffer(w) and noOwnCall(w)
+st.setValue(st.getValue() & w)                       ==>  st.append(w)   WHERE isPlain(st) and isNotBuffer(w) and noOwnCall(w)
 
 ! ---------------------------------------------------------------------
 ! ADJACENT prepend+append pairs on the same receiver -> enclose, either order (append-first swaps the
@@ -211,22 +216,23 @@ st.append(w1); st.prepend(w)   ==>  st.enclose(w,w1)   WHERE isLiteral(w) and is
 ! ---------------------------------------------------------------------
 ! append(other.getValue()...) takes the OBJECT. The clip flag stays with the
 ! appended value - the three-argument object form takes it - never a clip() of the receiver, which would also trim blanks that were there before the append.
+! With a separator the object form reads the other object's value in place, so the other object must not be the receiver itself under any name: st2 <> st, and each a name that holds an object of its own, isOwnObject() - a reference, a parameter or a field may be the receiver, so a line that hands one of them on is left as written. A separator that calls something that may change st2 is left as written too (noLaterCall): getValue() takes the text before that call, and the object form reads it after. Without a separator the object form is right even for the receiver itself.
 ! ---------------------------------------------------------------------
-st.append(st2.getValue(),true,w)      ==>  st.append(st2,st:clip,w)
-st.append(st2.getValue(),1,w)         ==>  st.append(st2,st:clip,w)
-st.append(st2.getValue(),,w)          ==>  st.append(st2,w)
-st.append(st2.getValuePtr(),,w)       ==>  st.append(st2,w)
+st.append(st2.getValue(),true,w)      ==>  st.append(st2,st:clip,w)   WHERE st2 <> st and isOwnObject(st) and isOwnObject(st2) and noLaterCall(st2)
+st.append(st2.getValue(),1,w)         ==>  st.append(st2,st:clip,w)   WHERE st2 <> st and isOwnObject(st) and isOwnObject(st2) and noLaterCall(st2)
+st.append(st2.getValue(),,w)          ==>  st.append(st2,w)   WHERE st2 <> st and isOwnObject(st) and isOwnObject(st2) and noLaterCall(st2)
+st.append(st2.getValuePtr(),,w)       ==>  st.append(st2,w)   WHERE st2 <> st and isOwnObject(st) and isOwnObject(st2)
 ! st.append(st2.getValue(),st:clip) is left as written: no two-argument object form takes the flag, and st.append(st2); st.clip() would trim the receiver's own trailing blanks whenever st2 is blank.
 st.append(st2.getValue(),st:noClip)   ==>  st.append(st2)
 st.append(st2.getValue())             ==>  st.append(st2)
 st.append(st2.getValuePtr())          ==>  st.append(st2)
 
 ! ---------------------------------------------------------------------
-! Method renames - superseded spellings to their current names.
+! Method renames - superseded spellings to their current names. appendA() takes its text as a copy, and append() takes a variable by address, so appendA() of the text an object holds - its own or another's - is left as written (isNotBuffer). assign() takes a USTRING's text, and setValue() with one argument - where the compiler has USTRING and binds it to that overload - takes a USTRING variable by address as UTF-16 bytes and marks the object so, so assign() of a USTRING - or of a name this run cannot place - is left as written (isNotUstring). A name that may point at an object's text - a reference, ANY, a parameter passed by address, or one this run cannot place - is left as written too (isNotRef).
 ! ---------------------------------------------------------------------
 st.getval(a)                    ==>  st.getValue(a)
-st.assign(a)                    ==>  st.setValue(a)
-st.appendA(a)                   ==>  st.append(a)
+st.assign(a)                    ==>  st.setValue(a)   WHERE isNotUstring(a)
+st.appendA(a)                   ==>  st.append(a)   WHERE isNotBuffer(a) and isNotRef(a)
 st.clipLen(a)                   ==>  st.clipLength(a)
 st.setLine(w, st2.getValue())   ==>  st.setLine(w,st2.getValuePtr())
 ! Take the value by REFERENCE, not by value. Deliberately NOT st.setValue(st2),
@@ -279,7 +285,7 @@ v[w : w]   ==>  v[w]   WHERE isCallFree(w)
 ! ---------------------------------------------------------------------
 ! Clip flags on setValue and append: raw 1/true/0/false become the named equates. A FINAL literal
 ! with a non-blank character absorbs st:clip via trimr, and st:noClip (the default) is dropped - on append
-! only after a string variable, an element of one or a literal: with an object, append(object, x) takes x as a SEPARATOR.
+! only after a string variable, an element of one or a literal: with an object, append(object, x) takes x as a SEPARATOR. setValue(w, st:noClip) keeps its flag when w may be a USTRING (isNotUstring): with two arguments setValue() takes a USTRING's text, with one - where the compiler binds it by address - its UTF-16 bytes, and marks the object UTF-16.
 ! ---------------------------------------------------------------------
 st.setvalue(w,1)       ==>  st.setvalue(w,st:clip)
 st.setvalue(w,true)    ==>  st.setvalue(w,st:clip)
@@ -299,7 +305,7 @@ st.append(w,0,w1)               ==>  st.append(w,,w1)
 st.append(w,false,w1)           ==>  st.append(w,,w1)
 st.setvalue(w & lit, st:clip)   ==>  st.setValue(w & trimr(lit))   WHERE lit <> ''
 st.setvalue(lit, st:clip)       ==>  st.setValue(trimr(lit))
-st.setvalue(w, st:noClip)       ==>  st.setValue(w)
+st.setvalue(w, st:noClip)       ==>  st.setValue(w)   WHERE isNotUstring(w)
 st.append(sc, st:noClip)        ==>  st.append(sc)
 st.append(lit, st:noClip)       ==>  st.append(lit)
 st.append(sc[w], st:noClip)       ==>  st.append(sc[w])
@@ -323,9 +329,9 @@ st.append(sc[w, w1], st:noClip)   ==>  st.append(sc[w, w1])
 GROUP clip-absorb
 st.setvalue(clip(w))    ==>  st.setvalue(w,st:clip)   SKIP
 st.setValue(clip(sc))   ==>  st.setValue(sc,st:clip)
-! Clip around a method RESULT. sc binds only a VARIABLE, so the rule above never
-! fires on a getLine() or getValue() result; these spell those shapes out. The
-! getValue form emits object + clip(), following the append family.
+! Clip around a method RESULT. sc takes a variable, and the result of a method only when the
+! tool knows that method returns a STRING; these spell the getLine() and getValue() shapes out
+! for every StringTheory. The getValue form emits object + clip(), following the append family.
 st.setValue(clip(st2.getLine(w)))   ==>  st.setValue(st2.getLine(w),st:clip)
 ENDGROUP
 ! The clip() around another object's getValue() moves into the call's own flag (always on). Not st.setValue(st2), which would copy the other object's properties too.
@@ -372,8 +378,8 @@ choose(w <> w1, false, true)   ==>  choose(~(w <> w1))
 choose(w <> w1, 0, 1)          ==>  choose(~(w <> w1))
 choose(~w, true, false)        ==>  choose(~w)
 choose(~w, 1, 0)               ==>  choose(~w)
-choose(~w, false, true)        ==>  choose(w)               WHERE isSimple(w)
-choose(~w, 0, 1)               ==>  choose(w)               WHERE isSimple(w)
+! choose(~w, false, true) and choose(~w, 0, 1) are below, after the rules for a logical expression:
+! the bare name is written only for a whole number.
 ! &= null reference compares are provably 0/1
 choose(w &= null, true, false)   ==>  choose(w &= null)
 choose(w &= null, 1, 0)          ==>  choose(w &= null)
@@ -407,6 +413,15 @@ choose(w &= null, 0, 1)          ==>  choose(~(w &= null))
 ! there is no `isSimple` spelling available here by construction.
 choose(w, true, false)           ==>  choose(w)               WHERE isBoolExpr(w)
 choose(w, 1, 0)                  ==>  choose(w)               WHERE isBoolExpr(w)
+! choose(~w, false, true) and choose(~w, 0, 1). A CHOOSE with one argument reads a STRING by its
+! number, so choose(s) is 0 for 'abc' where choose(~s, 0, 1) is 1. The bare name is written only
+! for a whole number; a string keeps a test, sc <> ''; anything else falls to the two rules below.
+! They stand here, after the two rules above, so that under readable choose(a or b) is still
+! written back with true, false.
+choose(~w, false, true)          ==>  choose(w)               WHERE isWhole(w)
+choose(~w, 0, 1)                 ==>  choose(w)               WHERE isWhole(w)
+choose(~sc, false, true)         ==>  choose(sc <> '')
+choose(~sc, 0, 1)                ==>  choose(sc <> '')
 choose(w, false, true)           ==>  choose(~(w))            WHERE isBoolExpr(w)
 choose(w, 0, 1)                  ==>  choose(~(w))            WHERE isBoolExpr(w)
 ENDGROUP
@@ -536,7 +551,7 @@ ENDGROUP
 ! blank-blind '=' expects. Do not simplify it away.
 !
 ! The comparee can be anything: a literal, a variable, an expression, or
-! another StringTheory.
+! another StringTheory. A call in it, or after it in the same expression, that may change st leaves the line as written (noLaterCall): getValue() takes its copy before that call, and the slice is read after it.
 !
 ! Not in any shipped style. extreme reads the buffer directly wherever
 ! getValue() is read (st-getvalue-slice-all), which covers both sides of a
@@ -546,15 +561,15 @@ ENDGROUP
 !     --group=fastcompare-on
 ! ---------------------------------------------------------------------
 GROUP fastcompare-on, CHOICE(fastcompare), DEFAULT
-st.getValue()                =    w   ==>  choose(st._DataEnd < 1, '', st.valuePtr[1 : st._DataEnd]) = w
-st.getValue()                <>   w   ==>  choose(st._DataEnd < 1, '', st.valuePtr[1 : st._DataEnd]) <> w
-st.getValue()                ~=   w   ==>  choose(st._DataEnd < 1, '', st.valuePtr[1 : st._DataEnd]) ~= w
-upper(st.getValue())         =    w   ==>  upper(choose(st._DataEnd < 1, '', st.valuePtr[1 : st._DataEnd])) = w
-upper(st.getValue())         <>   w   ==>  upper(choose(st._DataEnd < 1, '', st.valuePtr[1 : st._DataEnd])) <> w
-upper(st.getValue())         ~=   w   ==>  upper(choose(st._DataEnd < 1, '', st.valuePtr[1 : st._DataEnd])) ~= w
-lower(st.getValue())         =    w   ==>  lower(choose(st._DataEnd < 1, '', st.valuePtr[1 : st._DataEnd])) = w
-lower(st.getValue())         <>   w   ==>  lower(choose(st._DataEnd < 1, '', st.valuePtr[1 : st._DataEnd])) <> w
-lower(st.getValue())         ~=   w   ==>  lower(choose(st._DataEnd < 1, '', st.valuePtr[1 : st._DataEnd])) ~= w
+st.getValue()                =    w   ==>  choose(st._DataEnd < 1, '', st.valuePtr[1 : st._DataEnd]) = w   WHERE noLaterCall(st)
+st.getValue()                <>   w   ==>  choose(st._DataEnd < 1, '', st.valuePtr[1 : st._DataEnd]) <> w   WHERE noLaterCall(st)
+st.getValue()                ~=   w   ==>  choose(st._DataEnd < 1, '', st.valuePtr[1 : st._DataEnd]) ~= w   WHERE noLaterCall(st)
+upper(st.getValue())         =    w   ==>  upper(choose(st._DataEnd < 1, '', st.valuePtr[1 : st._DataEnd])) = w   WHERE noLaterCall(st)
+upper(st.getValue())         <>   w   ==>  upper(choose(st._DataEnd < 1, '', st.valuePtr[1 : st._DataEnd])) <> w   WHERE noLaterCall(st)
+upper(st.getValue())         ~=   w   ==>  upper(choose(st._DataEnd < 1, '', st.valuePtr[1 : st._DataEnd])) ~= w   WHERE noLaterCall(st)
+lower(st.getValue())         =    w   ==>  lower(choose(st._DataEnd < 1, '', st.valuePtr[1 : st._DataEnd])) = w   WHERE noLaterCall(st)
+lower(st.getValue())         <>   w   ==>  lower(choose(st._DataEnd < 1, '', st.valuePtr[1 : st._DataEnd])) <> w   WHERE noLaterCall(st)
+lower(st.getValue())         ~=   w   ==>  lower(choose(st._DataEnd < 1, '', st.valuePtr[1 : st._DataEnd])) ~= w   WHERE noLaterCall(st)
 ENDGROUP
 
 ! ---------------------------------------------------------------------
@@ -812,6 +827,7 @@ st.replace(w,w1,0,1,0)   ==>  st.replace(w,w1)   SKIP
 ! ---------------------------------------------------------------------
 ! Bare-function nest simplifications. left(clip(x)) where clip(left(x)) was meant - trim both ends - is a common
 ! mistake, corrected on purpose wherever it is. sub(left(x),1,n) stops at the end of x, so it is made only in a STRING assignment.
+! And only for a length that is a constant: with a length below 0, sub() gives all of the text and left() can end the program.
 ! ---------------------------------------------------------------------
 clip(clip(w))       ==>  clip(w)                 ! CheckClipClip
 left(left(w))       ==>  left(w)                 ! CheckLeftLeft
@@ -819,7 +835,7 @@ left(left(w),w1)    ==>  left(w, w1)             !   "
 left(left(w,w1))    ==>  left(w, w1)             !   "
 left(clip(w))       ==>  clip(left(w))           ! CheckLeftClip
 left(clip(w),w1)    ==>  left(w,w1)              !   "
-s1 = sub(left(w),1,w1)   ==>  s1 = left(w,w1)   ! CheckSubLeft
+s1 = sub(left(w),1,w1)   ==>  s1 = left(w,w1)   WHERE isConst(w1)   ! CheckSubLeft
 
 ! ---------------------------------------------------------------------
 ! CheckNumClipLeft: clip()/left() around a NUMERIC is a
@@ -832,8 +848,10 @@ s1 = sub(left(w),1,w1)   ==>  s1 = left(w,w1)   ! CheckSubLeft
 ! The builtin below marks an IF of that shape and keeps the code it runs.
 BUILTIN AlwaysTrueTest                   ! if clip(nm) / left(nm): always true - commented out, its code kept
 ! ---------------------------------------------------------------------
-clip(nm)   ==>  nm   NOTBOOL
-left(nm)   ==>  nm   NOTBOOL
+! Not on a REAL, SREAL or BFLOAT: its text keeps only some digits, so clip(r) is r rounded -
+! n = clip(r) can give 3 where n = r gives 2.
+clip(nx)   ==>  nx   NOTBOOL
+left(nx)   ==>  nx   NOTBOOL
 
 ! ---------------------------------------------------------------------
 ! left() around a BLANK TEST is a no-op. LEFT removes
@@ -1016,7 +1034,7 @@ until not clip(sc)   ==>  until not sc   EXPREND
 ! it agrees with '=' on the all-spaces case, so both directions are
 ! safe. Worth knowing: '0' and '0.00' are non-blank, so they test TRUE.
 !
-! Only a declared STRING or CSTRING converts. Conditions only - a bare
+! Only a declared STRING, CSTRING or PSTRING converts. Conditions only - a bare
 ! sc = '' as a STATEMENT is an assignment, not a test.
 ! ---------------------------------------------------------------------
 ! ---------------------------------------------------------------------
@@ -1026,7 +1044,7 @@ until not clip(sc)   ==>  until not sc   EXPREND
 ! correctness one, and most people run with the defaults. It holds no
 ! rules, because leaving code alone is the absence of a rule.
 !
-! Ask for blank-collapse to get the collapse, blank-explicit to go the
+! Ask for blank-collapse to get the collapse (--style=extreme picks it), blank-explicit to go the
 ! other way and write the comparison back in.
 ! ---------------------------------------------------------------------
 GROUP blank-asis, CHOICE(blank-test), DEFAULT
@@ -1086,8 +1104,9 @@ until not sc <> ''   ==>  until ~sc   EXPREND
 ! ST method-result blank tests (without them
 ! "if clip(words.getLine(z)) <> ''" loses only its clip). getValue()/
 ! getLine() return a STRING, so the '' compare collapses to the bare
-! truthiness test like the sc family above - but sc binds only a
-! VARIABLE, so these method shapes need their own rules with a typed
+! truthiness test like the sc family above - and sc takes the result
+! of a method only when the tool knows it returns a STRING, so these
+! method shapes have their own rules with a typed
 ! StringTheory receiver (arbitrary-expression blank tests stay
 ! out of reach: a rule cannot know their type). The clip-drop
 ! rules feed these on the next engine pass. The = '' forms emit a
@@ -1152,7 +1171,7 @@ ENDGROUP
 ! ---------------------------------------------------------------------
 ! ---------------------------------------------------------------------
 ! Leave numeric zero tests exactly as they are written - the sibling of
-! blank-asis above, DEFAULT for the same reason.
+! blank-asis above, DEFAULT for the same reason. zero-collapse, which --style=extreme picks, collapses them.
 ! ---------------------------------------------------------------------
 GROUP zero-asis, CHOICE(zero-test), DEFAULT
 ENDGROUP
@@ -1285,11 +1304,17 @@ s1 = clip(w1)       ==>  s1 = w1
 ! free (their second pattern token is '=', which anchors; here it is
 ! '['). Without it `if arr[1] = clip(t) & 'z'` would match a PREFIX, and
 ! there the clip is real - it decides where t's trailing spaces sit
-! relative to 'z'. With it, the two remaining contexts are both safe: an
-! assignment, by the padding argument above, and a comparison, because
-! relational compares pad anyway.
+! relative to 'z'.
+! The bare clip() form is for an ASSIGNMENT only, and NOTBOOL says so: it
+! refuses the match where it stands as a condition. What is clipped can
+! be anything, a number too, and clip() of a number is text:
+! `if arr[1] = clip(n)` compares two strings, and without the clip it
+! would compare two numbers. A compare with a clipped STRING is taken by
+! the `if w1 = clip(sc)` rules above, which ask that it is one. Inside
+! upper() the value is text either way, so that form converts in a
+! compare as well - relational compares pad anyway.
 ! ---------------------------------------------------------------------
-s1[w] = clip(w1)          ==>  s1[w] = w1   EXPREND
+s1[w] = clip(w1)          ==>  s1[w] = w1   EXPREND NOTBOOL
 s1[w] = upper(clip(w1))   ==>  s1[w] = upper(w1)   EXPREND
 ! upper() preserves length, so the same STRING-pad no-op holds inside it;
 ! statement-anchored both ends - `s1 = upper(clip(w)) & x` does NOT fire (clip matters there)
@@ -1441,7 +1466,7 @@ st.crop(w)   ==>  st.RemoveFromPosition(1,fold(w-1))   WHERE noConcat(w)
 ! Builtins -- structural/analysis transforms, in execution order.
 ! =====================================================================
 
-BUILTIN IncludeBrackets                              ! INCLUDE 'x.clw' -> INCLUDE('x.clw'): the current compiler takes only the bracketed form
+BUILTIN IncludeBrackets                              ! INCLUDE 'x.clw' -> INCLUDE('x.clw'): both compile, and only the second can take ONCE or a section
 BUILTIN CombineAdjacentLiterals                      ! 'abc' & '123' -> 'abc123'
 BUILTIN RemoveDoubledBrackets                        ! ((x))
 BUILTIN CheckCat                                     ! cat -> Append incl. literal truncation
@@ -1732,27 +1757,28 @@ STYLE optimised = blank-asis, zero-asis, fastcompare-off, |
                      choose-collapse, lenclip-collapse, st-findbyte, |
                      st-getvalue-asis, analysis, casevalue, st-instring-onechar, |
                      general-compound-assign, loop-blank-records, dead-value-write, dead-lines-write, |
-                     st-equals
+                     st-equals, byte-notes
 STYLE readable  = blank-explicit, zero-explicit, fastcompare-off, |
                      choose-explicit, lenclip-collapse, st-findchar, |
                      st-getvalue-asis
-! extreme = optimised, with the TWO things optimised
-! deliberately holds back:
-!   st-getvalue-slice-all   the buffer read directly wherever getValue() is
+! extreme = optimised, with FOUR changes:
+!   st-getvalue-slice-all   in place of st-getvalue-asis: the buffer read directly wherever getValue() is
 !                read - the one rewrite that makes a line much longer than
 !                what you wrote. FINAL: it runs once, after the fixpoint.
 !   deadchoose   DeadGuard and DeadLeft, which tidy up after the slice
 !                everywhere - the choose() guard an earlier guard has already
-!                decided, the left() with nothing left to strip. FINAL, like
-!                the slice it reads.
+!                decided, the left() with nothing left to strip. FINAL, like the slice it reads.
+!   blank-collapse and zero-collapse   in place of blank-asis and zero-asis: the short spellings of
+!                two tests, if s = '' written as if ~s and if n <> 0 written as if n.
 ! analysis is in optimised, where it belongs: TrailingSpaces takes correct code and
 ! produces different correct code because it runs faster, which is what optimised is
 ! FOR. It reads furthest into your code and RETIRES code rather than respelling it, so
 ! plain, the quiet style, leaves it out. KnownRanges is in a group of its own,
 ! known-ranges, which every style runs. Beside analysis, optimised turns on casevalue,
 ! st-instring-onechar, general-compound-assign, loop-blank-records, dead-value-write,
-! dead-lines-write and st-equals, and picks st-findbyte where plain keeps every findChar
-! as written (st-findchar-keep): that is the whole difference between the two styles.
+! dead-lines-write, st-equals and byte-notes, and picks st-findbyte where plain keeps
+! every findChar as written (st-findchar-keep): that is the whole difference between the
+! two styles.
 ! st-getvalue-slice-all is declared FINAL, so it runs ONCE after the
 ! fixpoint has converged instead of during it. It rewrites every read of
 ! st.getValue() - a return, an assignment, an argument, either side of a
@@ -1767,9 +1793,9 @@ STYLE readable  = blank-explicit, zero-explicit, fastcompare-off, |
 !
 ! deadcode and general-compound-assign ARE IN IT. There is a case for leaving
 ! general-compound-assign out, because += is house style rather than speed;
-! but a style called extreme that quietly omits a shipped group is
-! surprising in exactly the way a style must not be. deadcode is named for
-! the same reason, though it is on in every style already.
+! but optimised runs it, and extreme leaves out nothing optimised runs.
+! deadcode is named as well, though it is on in every style already. A few groups that change code run
+! in no style - each runs only when it is named with --group=, here as everywhere else.
 !
 ! ONE THING THAT MUST BE SAID BESIDE THE NAME, not three sections away:
 ! deadcode is the hoist: it MOVES a statement found in both halves of an IF
@@ -1782,8 +1808,8 @@ STYLE readable  = blank-explicit, zero-explicit, fastcompare-off, |
 ! OR title, 2 OR 3 OR 4, END OR dot. You cannot include "all" of a radio
 ! group, and including one would pick your keyword case and your indent
 ! width for you. So "everything" cannot literally mean everything, and
-! the honest line is: extreme turns on every group that changes what the
-! code DOES, and never touches layout. cosmetic-splitstatements and
+! the honest line is: extreme turns on nearly every group that changes what the
+! code DOES - not those that run only when named - and never touches layout. cosmetic-splitstatements and
 ! cosmetic-expandoneliners are plain on/off groups and COULD have gone in;
 ! they do not - a style that rewrites AND
 ! reformats produces a diff nobody can review, and a reviewable diff is
@@ -1797,7 +1823,48 @@ STYLE extreme   = blank-collapse, zero-collapse, fastcompare-off, |
                      st-getvalue-slice-all, analysis, deadchoose, deadcode, |
                      general-compound-assign, casevalue, st-instring-onechar, |
                      loop-blank-records, dead-value-write, dead-lines-write, |
-                     st-equals
+                     st-equals, byte-notes
+! lint points things out and changes no code. It turns EVERYTHING off first - that is the
+! -*, which reaches the rules and built-ins that are in no group as well as every group -
+! and then turns on every check: each lint- group, those that are off in the other styles
+! included. A check only adds a comment line above the code it is about, and a row in the
+! report. The members between -* and the checks are the choices that leave code as written.
+!     VitTransform vitrules.txt src\*.clw out --style=lint
+! To leave one check out: --style=lint --nogroup=lint-left-in
+! To have a group of changes as well: --style=lint --group=deadcode
+! -* is for a style that names everything it runs. It goes first in the list: the members
+! are read in order, so a group named in front of it is turned off again.
+STYLE lint      = -*, blank-asis, zero-asis, fastcompare-off, st-findchar-keep, |
+                     st-getvalue-asis, contop-keep, lint-leak, lint-use-after-dispose, |
+                     lint-rowleak, lint-errorcode, lint-pairs, lint-uncalled-proc, |
+                     lint-shadowed-name, lint-left-in, lint-routine-returns, |
+                     lint-execute-range, lint-padded-string, lint-real-to-integer, |
+                     lint-string-flag, lint-untested-null, lint-untested-get, |
+                     lint-loop-never-changes, lint-loop-limit, lint-not-compare, |
+                     lint-ref-assign, lint-unchecked-position, lint-choose-number, |
+                     lint-routine-data, lint-block-end-marker, lint-dead-case-value, |
+                     lint-repeated-test, lint-literal, lint-same-branches, |
+                     lint-delete-in-loop, lint-self-compare, lint-pool-hint, lint-empty-from-front, |
+                     lint-display-in-loop, lint-concat-in-loop, lint-file-read-whole, lint-routine-data-built, |
+                     lint-open-in-loop, lint-prop-in-loop-test, |
+                     lint-instring-order, lint-instring-step, lint-omitted-param, |
+                     lint-ref-compare, lint-bare-constant, lint-endless-loop, |
+                     lint-zero-divisor, lint-whole-product, lint-format-width, |
+                     lint-unbound-ref, lint-no-return-value, |
+                     lint-picture-width, lint-picture-display, lint-add-sort, |
+                     lint-picture-sign, lint-implicit, lint-implicit-all, |
+                     lint-untested-write, lint-string-zero, lint-unused-param, |
+                     lint-smaller-scope, |
+                     lint-auto-read, lint-thread-global, lint-file-left-open, |
+                     lint-local-file-unopened, lint-number-range, |
+                     lint-number-text, lint-text-too-long, lint-unknown-control, |
+                     lint-get-key-unset, lint-close-parameter, |
+                     lint-pairs-more, |
+                     lint-loop-counter, |
+                     lint-real-equal, |
+                     lint-clock-midnight, |
+                     lint-next-no-set, |
+                     lint-index-range
 ! (the findchar-form axis is defined at the END of this file - a
 !  STYLE may name a group declared later, the picks are resolved after
 !  the whole file is loaded.)
@@ -1871,12 +1938,13 @@ instring(lit, st.getValue(), 1)   ==>  st.findChar(lit)         WHERE len(lit) =
 ! than making a findChar(lit, 1) for the drop rule to clean up on a later
 ! pass - an intermediate that lives for a pass can be claimed by a later rule
 ! in that same pass. More specific
-! rules first: these two must stay ABOVE the general w1 pair below.
+! rules first: these two must stay ABOVE the general w1 pair below. A start that may be 0 or less is left as
+! written: there instring() finds nothing and findChar() starts at 1, so the w1 pair takes a whole number of 1 or more.
 instring(lit, st.getValue(), 1, 1)    ==>  st.findChar(lit)         WHERE len(lit) = 1
 instring(w, st.getValue(), 1, 1)      ==>  st.findChars(w)          WHERE len(w) <> 1
-instring(lit, st.getValue(), 1, w1)   ==>  st.findChar(lit, w1)     WHERE len(lit) = 1
+instring(lit, st.getValue(), 1, w1)   ==>  st.findChar(lit, w1)     WHERE len(lit) = 1 and isConst(w1) and w1 <> '0'
 instring(w, st.getValue(), 1)         ==>  st.findChars(w)          WHERE len(w) <> 1
-instring(w, st.getValue(), 1, w1)     ==>  st.findChars(w, w1)      WHERE len(w) <> 1
+instring(w, st.getValue(), 1, w1)     ==>  st.findChars(w, w1)      WHERE len(w) <> 1 and isConst(w1) and w1 <> '0'
 ! 2-arg multi-char, SKIPped: the built-in answers the step number and the method the position (see above).
 instring(lit, st.getValue())   ==>  st.instring(lit, len(lit))   WHERE len(lit) <> 1 and len(lit) <> 0   SKIP
 
@@ -1905,8 +1973,10 @@ BUILTIN InstringSliceToST                            ! instring(x, st.valuePtr[l
 ! sub(st.getValue(), x, y) -> st.sub(x, y). ST.Sub(pStart, pLength) is
 ! the same (start, length) shape and clamps overflow like the built-in
 ! (LRM: SUB is the safe, non-overflowing slice; ST: pLength clamps to
-! _DataEnd, non-positive -> blank). ONE DOCUMENTED DIVERGENCE guards the
-! rules: the built-in accepts a NEGATIVE position = relative to the END
+! _DataEnd). TWO DIVERGENCES guard the rules. With a length below 0 the
+! built-in gives everything from the position on, while ST.Sub gives nothing:
+! a length that is not a constant is tested at run time,
+! choose(w1 < 0, st._DataEnd, w1). And the built-in accepts a NEGATIVE position = relative to the END
 ! of the string (LRM), while ST.Sub clamps pStart < 1 to 1. Rule 1:
 ! isConst folds the position and demands ALL DIGITS, so a provably
 ! non-negative constant gets the clean st.sub. Rule 2 (a variable may hold
@@ -1926,10 +1996,12 @@ BUILTIN InstringSliceToST                            ! instring(x, st.valuePtr[l
 ! below 1 on both sides (SUB is documented as the safe non-overflowing
 ! slice; ST clamps to 1) - aligned. The second rule also needs a WHOLE
 ! position (isWhole): sub() cuts -2.5 to -2, two from the end, while
-! _DataEnd + w + 1 is cut only after the sum, one character earlier.
+! _DataEnd + w + 1 is cut only after the sum, one character earlier. A length that calls something is left as written: it would be called twice, and sub() takes the text before that call where st.sub() reads it after.
 ! ---------------------------------------------------------------------
-sub(st.getValue(), w, w1)   ==>  st.sub(w, w1)   WHERE isConst(w)
-sub(st.getValue(), w, w1)   ==>  st.sub(choose(w < 0, st._DataEnd + w + 1, w), w1)   WHERE isCallFree(w) and noConcat(w) and isWhole(w)
+sub(st.getValue(), w, w1)   ==>  st.sub(w, w1)   WHERE isConst(w) and isConst(w1)
+sub(st.getValue(), w, w1)   ==>  st.sub(w, choose(w1 < 0, st._DataEnd, w1))   WHERE isConst(w) and isCallFree(w1) and noConcat(w1) and isWhole(w1)
+sub(st.getValue(), w, w1)   ==>  st.sub(choose(w < 0, st._DataEnd + w + 1, w), w1)   WHERE isCallFree(w) and noConcat(w) and isWhole(w) and isConst(w1)
+sub(st.getValue(), w, w1)   ==>  st.sub(choose(w < 0, st._DataEnd + w + 1, w), choose(w1 < 0, st._DataEnd, w1))   WHERE isCallFree(w) and noConcat(w) and isWhole(w) and isCallFree(w1) and noConcat(w1) and isWhole(w1)
 
 ! ---------------------------------------------------------------------
 ! clipped length of the buffer: LEN(CLIP(st.getValue())) is
@@ -2005,7 +2077,7 @@ len(clip(st.getValue()))   ==>  st.clipLength()
 ! and guards an older engine may not know, and an engine that does not know a builtin
 ! may skip it and still finish - doing part of the work without saying so. A refusal
 ! is better, and that is what the floor is for.
-NEEDBUILD 360
+NEEDBUILD 361
 ! ---------------------------------------------------------------------
 ! How single-character searches are spelt. This member changes nothing:
 ! findChar(), containsChar(), findByte() and containsByte() all stay
@@ -2234,7 +2306,7 @@ ENDGROUP
 ! The guard is load-bearing, not decoration. On an empty buffer
 ! st.valuePtr[1 : 0] is a slice whose end precedes its start. Clarion's
 ! CHOOSE evaluates ONLY the selected expression, so the slice is never
-! reached when _DataEnd < 1. Do not simplify the choose away.
+! reached when _DataEnd < 1. Do not simplify the choose away. A call after it that may change st, as in return st.getValue() & Grow(st), leaves the line as written (noLaterCall): the slice would be read after the call.
 !
 ! RETURN only, deliberately. A returned result is consumed as a value, so a
 ! slice is always legal there. Passing one to a *STRING parameter, where
@@ -2243,7 +2315,7 @@ ENDGROUP
 ! same rewrite in assignments and arguments too. Only one member can be on.
 ! ---------------------------------------------------------------------
 GROUP st-getvalue-slice, CHOICE(getvalue-form), FINAL
-return st.getValue()      ==>  return choose(st._DataEnd < 1, '', st.valuePtr[1 : st._DataEnd])
+return st.getValue()      ==>  return choose(st._DataEnd < 1, '', st.valuePtr[1 : st._DataEnd])   WHERE noLaterCall(st)
 return st.getValuePtr()   ==>  return choose(st._DataEnd < 1, '', st.valuePtr[1 : st._DataEnd])   WHERE returnsValue(st)
 return st.getValuePtr()   ==>  if st._DataEnd < 1 then return NULL else return st.valuePtr[1 : st._DataEnd].   WHERE returnsRef(st)
 ENDGROUP
@@ -2271,7 +2343,7 @@ ENDGROUP
 ! StringTheory overloads methods such as Append as both (string) and
 ! (*string), so a bare slice could bind the by-reference form and hand a
 ! callee a view of a buffer it is about to grow. Wrapped in choose() it is
-! a procedure's return value and can only bind the by-value one.
+! a procedure's return value and can only bind the by-value one. A getValue() with a call after it, in the same expression, that may change st is left as written (noLaterCall): getValue() takes its copy before that call, and the slice is read after it.
 !
 ! In extreme only. plain and optimised leave every getValue() read as you
 ! wrote it.
@@ -2288,7 +2360,7 @@ ENDGROUP
 !     --group=st-getvalue-slice-all
 ! ---------------------------------------------------------------------
 GROUP st-getvalue-slice-all, CHOICE(getvalue-form), FINAL
-st.getValue()             ==>  choose(st._DataEnd < 1, '', st.valuePtr[1 : st._DataEnd])
+st.getValue()             ==>  choose(st._DataEnd < 1, '', st.valuePtr[1 : st._DataEnd])   WHERE noLaterCall(st)
 return st.getValuePtr()   ==>  return choose(st._DataEnd < 1, '', st.valuePtr[1 : st._DataEnd])   WHERE returnsValue(st)
 return st.getValuePtr()   ==>  if st._DataEnd < 1 then return NULL else return st.valuePtr[1 : st._DataEnd].   WHERE returnsRef(st)
 ENDGROUP
@@ -2908,6 +2980,186 @@ BUILTIN MergeAdjacentCase                            ! two tests of one expressi
 ENDGROUP
 
 ! ---------------------------------------------------------------------
+! TWO IFs WITH THE SAME TEST ARE ONE IF.
+!
+!     if i <> 100                  if i <> 100
+!       num = i                      num = i
+!     else                           fund = i
+!       txt = 'TOTALS'             else
+!     end                   ->       txt = 'TOTALS'
+!     desc = upper(txt)              fund = 0
+!     if i <> 100                  end
+!       fund = i                   desc = upper(txt)
+!     else
+!       fund = 0
+!     end
+!
+! The second IF goes into the first when nothing between the two tests can
+! change the answer. Plain assignments may stand between them when they do
+! not use what the second IF sets, nor set what it uses. The report says why
+! an IF with the same test was left alone. On by default;
+! --nogroup=merge-same-test leaves it out.
+! ---------------------------------------------------------------------
+GROUP merge-same-test
+BUILTIN MergeSameTest                                ! a second IF with the same test joins the first
+ENDGROUP
+
+! ---------------------------------------------------------------------
+! A QUEUE SEARCHED FROM THE TOP FOR ONE ROW IS A KEYED GET.
+!
+!     loop i = 1 to records(Q)          if records(Q)
+!       get(Q, i)                         Q.Id = wantId
+!       if Q.Id = wantId then break.  ->  get(Q, Q.Id)
+!     end                                 if errorcode() ... i = records(Q) + 1
+!                                         else i = pointer(Q) ...
+!
+! GET by a field finds a row whose field holds that value at once, and
+! keeps the key for the next one: much faster on a long queue. It is the
+! row the loop finds only when one row holds the value, or the queue is
+! sorted by that field - first, and ascending - when it is searched;
+! with several such rows in another order it may find another of them.
+! So it is OFF unless asked for: --group=queue-scan-get. Where it finds
+! the same row, everything ends as the loop leaves it - i, the record
+! read, ERRORCODE(). Only that shape, line for line, with no comment on
+! its lines; the value a variable of exactly the field's type, a whole
+! number for a LONG field, or a text that fits a STRING(n) field.
+! ---------------------------------------------------------------------
+GROUP queue-scan-get, OFF
+BUILTIN QueueScanGet                                 ! a queue searched from the top for one row becomes GET(Q, Q.field)
+ENDGROUP
+! ---------------------------------------------------------------------
+! A DO of a routine that would do nothing asks the routine's question
+! first, so the routine's DATA is not built for nothing:
+!
+!     do FillList          becomes    if records(SrcQ) then do FillList.
+!
+!   FillList routine
+!     data
+!   buf   StringTheory
+!     code
+!     if ~records(SrcQ) then exit.
+!
+! Only where the routine has DATA, its CODE begins with `if X then exit.`
+! or is one `loop while C` ... `end`, and X or C means the same at the
+! DO. Off unless asked for: --group=guard-routine-do
+! ---------------------------------------------------------------------
+GROUP guard-routine-do, OFF
+BUILTIN GuardRoutineDo                               ! do R -> if C then do R. where R would do nothing unless C
+ENDGROUP
+! ---------------------------------------------------------------------
+! upper(V) or lower(V) worked out on every pass of a loop that does not
+! change V is worked out once, before the loop:
+!
+!     VtUp1 = upper(wanted)
+!     loop i = 1 to records(CustQ)
+!       get(CustQ, i)
+!       if upper(CustQ.Name) = VtUp1 then break.
+!     end
+!
+! V must be a STRING(n) the procedure declares, not STATIC or THREAD;
+! VtUp1 is declared as a STRING(n) too. Left alone where something
+! could change V unseen - V is handed to a method of an object, or to
+! a procedure that takes it by address and whose code is not in the
+! file - and where the loop is one of the choices of an EXECUTE.
+! Off unless asked for: --group=hoist-pure-call
+! ---------------------------------------------------------------------
+GROUP hoist-pure-call, OFF
+BUILTIN HoistPureCall                                ! upper(V) / lower(V) of an unchanged STRING local hoisted out of a loop
+ENDGROUP
+! ---------------------------------------------------------------------
+! A search of a fixed list of words gets a length test in front of it:
+!
+!     if instring(' ' & upper(w) & ' ', Words, 1, 1) then
+!  -> if (len(clip(w)) <= 11 or instring(' ', w, 1, 1)) and instring(' ' & upper(w) & ' ', Words, 1, 1) then
+!
+! 11 is the longest word of Words, a STRING declared with the list as
+! its value. w must be a variable or a field: a function called
+! without brackets is left alone, as the new test would call it again.
+! Off unless asked for: --group=word-list-guard
+! ---------------------------------------------------------------------
+GROUP word-list-guard, OFF
+BUILTIN WordListGuard                                ! instring(' ' & X & ' ', L, 1, 1) gets a length test in front
+ENDGROUP
+! ---------------------------------------------------------------------
+! A queue filled row by row from a second one that is then emptied
+! takes the second one's place instead - the two references change
+! places and no row is copied:
+!
+!     free(QA)                             if records(QB)
+!     loop j = 1 to records(QB)              VtSwp1 &= QA
+!       get(QB, j)                   ->      QA &= QB
+!       QA = QB                              QB &= VtSwp1
+!       add(QA)                              get(QA, records(QA))
+!     end                                    QB = QA
+!     free(QB)                             else
+!                                            free(QA)
+!                                          end
+!                                          j = records(QA) + 1
+!                                          free(QB)
+!
+! The GET and the copy of one row leave both record buffers holding
+! the last row, as the loop did.
+! Only for references the procedure declares, which nothing else holds
+! - in the procedure or in a method of a class it declares - and not
+! where the lines are choices of an EXECUTE.
+! Off unless asked for: --group=swap-for-copy
+! ---------------------------------------------------------------------
+GROUP swap-for-copy, OFF
+BUILTIN SwapForCopy                                  ! free(A) ; copy every row of B into A ; free(B) -> swap the references
+ENDGROUP
+
+! ---------------------------------------------------------------------
+! A QUEUE COUNTED AGAIN FOR EVERY ROW OF A LOOP OVER IT IS COUNTED ONCE.
+!
+!     loop s = 1 to records(Q)          (one pass first: each value of
+!       get(Q, s)                        Parent, and how many rows hold it)
+!       ...                              loop s = 1 to records(Q)
+!       loop k = 1 to records(Q)    ->     get(Q, s)
+!         get(Q, k)                        ...
+!         if Q.Parent = id then n += 1.    one keyed GET of the count
+!       end                              end
+!     end
+!
+! The count is a QUEUE the tool declares in the procedure's data; Q is
+! never re-ordered. k, the record read and ERRORCODE() end as the inner
+! loop leaves them. Only when nothing in the outer loop can change Q -
+! no ADD, PUT, DELETE, FREE, SORT, DO, NEW or call, a method of the
+! program's own class among them - and the value keeps itself when
+! stored in the field. On by default, with its own group so it can be
+! declined.
+! ---------------------------------------------------------------------
+GROUP count-once
+BUILTIN CountOnce                                    ! a count of a queue inside a loop over it, made once before the loop
+ENDGROUP
+
+! ---------------------------------------------------------------------
+! A QUEUE EMPTIED FROM THE FRONT IS EMPTIED FROM THE END.
+!
+!     loop                                loop
+!       get(myQ, 1)                         get(myQ, records(myQ))
+!       if errorcode() then break.   ->     if errorcode() then break.
+!       dispose(myQ.Obj)                    dispose(myQ.Obj)
+!       delete(myQ)                         delete(myQ)
+!     end                                 end
+!
+! Deleting the first row moves every row after it; deleting the last
+! moves none. The rows are dealt with last first, so the change is made
+! only where that cannot show: the lines between the test and the
+! DELETE do nothing but CLEAR fields of the row, or DISPOSE a field
+! that refers to plain data (&STRING, &LONG, &QUEUE ...) or to a
+! StringTheory, or there are none - and nothing after the loop reads
+! the record it leaves. A DISPOSE of an object of any other class is
+! left alone, because the class's own code runs as each object goes;
+! so is a StringTheory in a file that streams one with .Stream() or
+! makes a class from it.
+! For any other body, lint-empty-from-front (off) writes a hint. On by
+! default, with its own group so it can be declined.
+! ---------------------------------------------------------------------
+GROUP empty-from-end
+BUILTIN EmptyFromEnd                                 ! a queue emptied from the front, emptied from the end
+ENDGROUP
+
+! ---------------------------------------------------------------------
 ! A ONE-CHARACTER TEST SPELLED AS THE CHARACTER. val() reads the first
 ! character of its argument and nothing else, so
 !
@@ -2921,12 +3173,12 @@ ENDGROUP
 !
 !     val(x) = 10        is       x[1] = '<10>'
 !
-! for any string VARIABLE: a STRING is never null and never empty, so its
+! for a STRING variable: a STRING is never null and never empty, so its
 ! first character is always there; a &STRING needs a null test proved the
 ! same three ways (`not x &= NULL` in the statement or as the block header,
 ! `if x &= NULL then cycle.` above). Nothing between the guard and the use
-! may have changed the name. Anything else is left alone, because there the
-! two tests differ. chr(n) in the replacement is the SOURCE spelling of the byte:
+! may have changed the name. A CSTRING too, for any byte but 0 and 32 - empty,
+! it gives val() 32 and x[1] 0. Never a PSTRING. chr(n) is the SOURCE spelling:
 ! 'A' for 65, '<10>' for 10, '''' for the quote.
 ! The other direction is casevalue, just below, and touches only CASE.
 ! ---------------------------------------------------------------------
@@ -2978,4 +3230,1318 @@ ENDGROUP
 GROUP dead-cleanup
 BUILTIN UnreachableCode                              ! comment out statements after RETURN/EXIT/CYCLE/BREAK
 BUILTIN UnusedAssignments                            ! comment out dead stores (assignments never read)
+ENDGROUP
+
+! =====================================================================
+! THE GROUPS BELOW ONLY ADD COMMENTS, AND THEY COME LAST IN THIS FILE ON
+! PURPOSE: in the last pass the groups marked FINAL run in the order they
+! are written, so a comment added here is never in the way of a change
+! made by a group above.
+! =====================================================================
+! ---------------------------------------------------------------------
+! A character written as a number is named in a comment.
+!
+!     p = st.findByte(46)          ==>   p = st.findByte(46)   ! <dot>
+!     if st.containsByte(33, p)    ==>   if st.containsByte(33, p)   ! '!'
+!
+! The rules of st-findbyte above leave this note on every call they
+! write. This adds it to a findByte or containsByte call that was written
+! with a number in the first place, when no comment on its line names
+! the character already. Only the comment is added.
+!
+! FINAL: it runs once, after everything else, so the comment it adds is
+! never in the way of another change to the line.
+!
+! On in `optimised` and `extreme`, the styles that write characters as
+! numbers. By hand: --group=byte-notes
+! ---------------------------------------------------------------------
+GROUP byte-notes, OFF, FINAL
+BUILTIN ByteNotes                                    ! findByte(46) -> findByte(46) ! <dot>
+ENDGROUP
+! ---------------------------------------------------------------------
+! A possible leak is pointed out, with the line that would put it right.
+!
+!     q &= new MyQueue
+!     if ~records(src)
+!       ! #Possible leak: dispose(q) - q is NEWed above, and this RETURN leaves without disposing it
+!       return 0
+!     end
+!     ...
+!     dispose(q)
+!
+! A reference the procedure declares for itself is given a NEW object,
+! and a RETURN leaves before the DISPOSE - or there is no DISPOSE at all.
+! A RETURN in a routine that a DO between the two runs leaves the
+! procedure too.
+! Only the comment is added; no code changes. Nothing is said where the
+! object may have been handed on: returned, stored in another reference,
+! or passed to a procedure that may keep it.
+!
+! FINAL: it runs once, after everything else, so the comment it adds is
+! never in the way of another change. To turn it off: --nogroup=lint-leak
+! ---------------------------------------------------------------------
+GROUP lint-leak, FINAL
+BUILTIN PossibleLeak                                 ! NEW with no DISPOSE on a way out
+ENDGROUP
+! ---------------------------------------------------------------------
+! A reference used after its DISPOSE is pointed out.
+!
+!     dispose(q)
+!     ! #Possible bug: q is used here after dispose(q) - a disposed reference is NULL
+!     n = records(q)
+!
+! DISPOSE leaves the reference NULL. Only the comment is added; no code
+! changes. Nothing is said once the code may have taken another way: after
+! the block the DISPOSE is in, a RETURN, a DO, or `q &= ` something new.
+!
+! FINAL, as lint-leak is. To turn it off: --nogroup=lint-use-after-dispose
+! ---------------------------------------------------------------------
+GROUP lint-use-after-dispose, FINAL
+BUILTIN UseAfterDispose                              ! q used straight after dispose(q)
+ENDGROUP
+! ---------------------------------------------------------------------
+! The StringTheory locals of a procedure you mark come from a pool.
+!
+!     MatchHere PROCEDURE(LONG pIx)   ! #pool
+!     seg   StringTheory                  ->   seg   &StringTheory
+!       code                                     code
+!       ...                                      seg &= stPool.Get()
+!       return n                                 ...
+!                                                stPool.Put(seg)
+!                                                return n
+!
+! A StringTheory local is built every time its procedure is called. In a
+! procedure that is called very often, borrowing one from a pool is much
+! cheaper. Mark such a procedure with the comment #pool on its PROCEDURE
+! line, and each StringTheory it declares is borrowed after CODE and
+! given back before every RETURN and at the end of its code.
+!
+! Your program must include VitStPool.inc and VitStPool.clw, which ship
+! with VitTransform: stPool is declared there.
+!
+! A procedure is left as it is, and the report says why, when the change
+! could alter what it does: a RETURN that reads one of the locals, a
+! local passed to another procedure, a GOTO, and the like.
+!
+! Off unless asked for: --group=st-pool
+! ---------------------------------------------------------------------
+GROUP st-pool, OFF
+BUILTIN PoolLocals                                   ! x StringTheory -> x &StringTheory, borrowed from stPool
+ENDGROUP
+! ---------------------------------------------------------------------
+! A procedure that may be worth marking #pool is pointed out.
+!
+!     ! #Hint: MatchHere builds 2 StringTheory objects on every call, and is called in a loop on line 2310 - see --group=st-pool
+!     MatchHere PROCEDURE(LONG pIx)
+!
+! The procedure declares StringTheory locals and is called inside a LOOP
+! in this file. That does not prove it is called often: it is a place to
+! look. Only the comment is added; no code changes.
+!
+! FINAL, as lint-leak is. Off unless asked for: --group=lint-pool-hint
+! ---------------------------------------------------------------------
+GROUP lint-pool-hint, OFF, FINAL
+BUILTIN PoolHint                                     ! StringTheory locals in a procedure called in a loop
+ENDGROUP
+! ---------------------------------------------------------------------
+! A QUEUE EMPTIED FROM THE FRONT, WHERE THE ORDER WOULD SHOW, GETS A HINT:
+!
+!     ! #Hint: this LOOP empties myQ from the front - every DELETE moves the rows after it. If the order ...
+!
+! The loop of empty-from-end whose body does something the order of the
+! rows could show - a write, a call. Only the comment is added; no code
+! changes. FINAL, as lint-leak is. Off unless asked for:
+! --group=lint-empty-from-front
+! ---------------------------------------------------------------------
+GROUP lint-empty-from-front, OFF, FINAL
+BUILTIN EmptyFromFrontHint                           ! a queue emptied from the front where the order of its rows would show
+ENDGROUP
+! ---------------------------------------------------------------------
+! A QUEUE SORTED AGAIN AFTER EVERY ADD IN A LOOP GETS A HINT:
+!
+!     ! #Hint: NameQ is sorted again after every ADD in this LOOP - one SORT after the loop does the same work once, ...
+!
+! One SORT after the loop does the same work once - but SORT does not
+! keep rows with equal keys in the order they had, so they may come out
+! in another order. Only the comment is added; no code changes. FINAL,
+! as lint-leak is. Off unless asked for: --group=lint-add-sort
+! ---------------------------------------------------------------------
+GROUP lint-add-sort, OFF, FINAL
+BUILTIN AddSortHint                                  ! a QUEUE sorted again after every ADD in a loop
+ENDGROUP
+! ---------------------------------------------------------------------
+! A queue freed, or a row deleted, while its rows still hold something
+! that has to be released row by row is pointed out.
+!
+!     loop i = 1 to n
+!       q.txt &= new string(10)
+!       add(q)
+!     end
+!     ! #Possible leak: dispose(q.txt) for each row first - q.txt is NEWed above, and nothing here disposes it before this FREE
+!     free(q)
+!
+! FREE and DELETE give back the rows, not what the rows point at. It
+! looks at a queue the procedure declares for itself, with a reference
+! field that is given a NEW object, or an ANY field that is given a
+! value; for an ANY the line shown is `q.a &= NULL`. Only the comment is
+! added; no code changes. Nothing is said where there is a dispose(q.txt)
+! anywhere in the procedure, or where the queue or the field is passed
+! on, copied or returned.
+!
+! FINAL, as lint-leak is. To turn it off: --nogroup=lint-rowleak
+! ---------------------------------------------------------------------
+GROUP lint-rowleak, FINAL
+BUILTIN PossibleRowLeak                              ! free(q) or delete(q) with the rows still holding what was NEWed
+ENDGROUP
+! ---------------------------------------------------------------------
+! ERROR() or ERRORCODE() read too late is pointed out.
+!
+!     open(Cust)
+!     if errorcode()
+!       close(Log)
+!       ! #Possible bug: ERROR() read too late - the CLOSE above has set the error state again since it was tested
+!       message('Cannot open the customer file: ' & error())
+!       return 0
+!     end
+!
+! Every statement that can post an error sets the error state as it
+! runs, so after the CLOSE the message tells of the CLOSE, not of the
+! OPEN that failed. Save the code or the text first and use the saved
+! copy. Only the comment is added; no code changes. It looks only inside
+! the block of `if errorcode()` or `if error()`, and says nothing when
+! the late read is itself a test - `rollback` then `if errorcode()` is
+! a test of the ROLLBACK, and right.
+!
+! FINAL, as lint-leak is. To turn it off: --nogroup=lint-errorcode
+! ---------------------------------------------------------------------
+GROUP lint-errorcode, FINAL
+BUILTIN ErrorReadLate                                ! error() read after another statement has set it again
+ENDGROUP
+! ---------------------------------------------------------------------
+! A transaction, a cursor, a lock or a file left open on a way out is
+! pointed out, with the line that would put it right.
+!
+!     logout(1, Cust)
+!     if errorcode() then return 0.
+!     add(Cust)
+!     if errorcode()
+!       ! #Possible bug: rollback - the LOGOUT above is still open, and this RETURN leaves without COMMIT or ROLLBACK
+!       return 0
+!     end
+!     commit
+!
+! The procedure opens it and closes it further down, and a RETURN in
+! between leaves before the closing line: LOGOUT with COMMIT or ROLLBACK,
+! SETCURSOR(x) with SETCURSOR(), LOCK with UNLOCK, OPEN or SHARE with
+! CLOSE. Only the comment is added; no code changes. Nothing is said
+! where the RETURN answers the failure of the opening line itself, or
+! where something before the RETURN may have closed it: a DO, a method,
+! a procedure of the program.
+!
+! FINAL, as lint-leak is. To turn it off: --nogroup=lint-pairs
+! ---------------------------------------------------------------------
+GROUP lint-pairs, FINAL
+BUILTIN PossibleOpenPair                             ! a RETURN between LOGOUT and COMMIT, LOCK and UNLOCK, and the like
+ENDGROUP
+! ---------------------------------------------------------------------
+! A procedure in a MAP that nothing in the file calls is pointed out.
+!
+!       MAP
+!     ! #Note: OldTotal is not called anywhere in this file - check whether it is still needed
+!     OldTotal  PROCEDURE(LONG pN),LONG,PRIVATE
+!       END
+!
+! Only where no other file can call it: a MAP inside a procedure, or a
+! prototype with PRIVATE. Any other prototype in the MAP of a PROGRAM or
+! of a MEMBER module is left alone: another file may call it. A prototype
+! inside a MODULE is another file's and is left alone too, and so is one
+! with NAME, EXPORT or DLL. A name that stands anywhere else in the file -
+! called, passed, or in ADDRESS() - counts as used. Only the comment is
+! added; no code changes.
+!
+! FINAL, as lint-leak is. To turn it off: --nogroup=lint-uncalled-proc
+! ---------------------------------------------------------------------
+GROUP lint-uncalled-proc, FINAL
+BUILTIN UncalledProc                                 ! in a MAP, and nothing in the file calls it
+ENDGROUP
+! ---------------------------------------------------------------------
+! A local variable with the name of something else is pointed out.
+!
+!     ! #Possible bug: count is also declared outside the procedures of this file - this procedure uses its own
+!     count  long
+!
+!     ! #Possible bug: total is never given a value in this method - SELF.total may have been meant
+!     total  long
+!
+! The compiler uses the local every time and says nothing. The first
+! comment is for a local named like a variable the file declares outside
+! its procedures. The second is for a local of a method named like a
+! field of its class, when the method reads it and never sets it, or
+! sets it and never reads it, and never writes SELF.name. Only the
+! comment is added; no code changes.
+!
+! FINAL, as lint-leak is. To turn it off: --nogroup=lint-shadowed-name
+! ---------------------------------------------------------------------
+GROUP lint-shadowed-name, FINAL
+BUILTIN ShadowedName                                 ! a local named like a global, or like a field of SELF
+ENDGROUP
+! ---------------------------------------------------------------------
+! STOP, MESSAGE and debug lines are listed, to look over before a release.
+!
+!     ! #Note: STOP is called here - check that it is meant to stay in
+!     stop('got here')
+!
+!     ! #Note: a debug line - the ? in column 1 means it runs in debug builds only
+!     ? assert(n > 0)
+!
+! A line that calls STOP or MESSAGE, and a line that begins with a ?
+! alone, each get a comment above them. A ? in column 1 with a TAB
+! after it, not a blank, is a label, and that line runs in every
+! build: it gets a note saying so. It is a list, not a judgement:
+! a MESSAGE is often what the program is meant to show. Only the
+! comment is added; no code changes.
+!
+! OFF unless asked for. FINAL, as lint-leak is. By hand:
+! --group=lint-left-in
+! ---------------------------------------------------------------------
+GROUP lint-left-in, OFF, FINAL
+BUILTIN LeftInDebug                                  ! STOP, MESSAGE and ? debug lines
+ENDGROUP
+! ---------------------------------------------------------------------
+! A RETURN inside a ROUTINE is pointed out.
+!
+!     Tidy routine
+!       ! #Note: this RETURN is inside a ROUTINE - it leaves the whole procedure, not only the routine
+!       if ~records(q) then return.
+!
+! It is legal, and it ends the PROCEDURE the routine belongs to: the
+! code after the DO never runs. EXIT leaves only the routine. This is a
+! note for the next reader, not a fault. Only the comment is added; no
+! code changes.
+!
+! OFF unless asked for. FINAL, as lint-leak is. By hand:
+! --group=lint-routine-returns
+! ---------------------------------------------------------------------
+GROUP lint-routine-returns, OFF, FINAL
+BUILTIN RoutineReturns                               ! a RETURN that stands inside a ROUTINE
+ENDGROUP
+! ---------------------------------------------------------------------
+! An EXECUTE with no ELSE whose number goes out of range is pointed out.
+!
+!     ! #Possible bug: EXECUTE is given a remainder, which is 0 for every exact multiple - nothing runs for 0, and there is no ELSE
+!     execute n % 3
+!
+! EXECUTE runs its first statement for 1, its second for 2, and so on.
+! For 0, or a number past its last statement, it runs nothing unless it
+! has an ELSE. Reported: a number that is a remainder, a % b, which is 0
+! for every exact multiple; and the counter of the LOOP the EXECUTE
+! stands in, when `loop i = 0 to 3` or `loop i = 1 to 5` counts below 1
+! or past the last statement. Any other number is never reported. Only
+! the comment is added; no code changes.
+!
+! FINAL, as lint-leak is. To turn it off: --nogroup=lint-execute-range
+! ---------------------------------------------------------------------
+GROUP lint-execute-range, FINAL
+BUILTIN ExecuteRange                                 ! execute n % 3 runs nothing for 0, with no ELSE
+ENDGROUP
+! ---------------------------------------------------------------------
+! A fixed STRING used with its padding is pointed out.
+!
+!     ! #Possible bug: name is joined with its padding - name is a fixed STRING, so its trailing spaces go in front of the text that follows. CLIP it first
+!     file = name & '.txt'
+!
+! A variable declared name STRING(20) always holds 20 characters: a
+! shorter text is padded with spaces. Reported: such a name followed by
+! & and a text in quotes that begins with a point and a letter, as in
+! & '.txt', or with a backslash, as in & '\data' - a file name or a path;
+! and `len(name)` used as a test or compared with 0, which never changes.
+! A join with any other text, a STRING(1), a parameter and `len(name)`
+! used as a number are never reported. Only the comment is added; no
+! code changes - unless --fix=lint-padded-string asks for the fix to be
+! written instead.
+!
+! FINAL, as lint-leak is. To turn it off: --nogroup=lint-padded-string
+! ---------------------------------------------------------------------
+GROUP lint-padded-string, FINAL
+BUILTIN PaddedString                                 ! name & '.txt' with name a STRING(20) and no CLIP
+ENDGROUP
+! ---------------------------------------------------------------------
+! An implicit variable - a name ending in #, $ or " - that a procedure
+! only reads, or only sets, is pointed out. Such a name cannot be
+! declared, so a mistyped one is a new variable. A name that only
+! takes the answer of a call, rc# = Store(1), is not pointed out.
+!
+!     ! #Possible bug: Totl# is read but never set here - it is not declared, so it is a new LONG that is always 0: a mistyped name?
+!
+! To turn it off: --nogroup=lint-implicit
+! ---------------------------------------------------------------------
+GROUP lint-implicit, FINAL
+BUILTIN ImplicitVars                                 ! if Totl# > 100, Totl# set nowhere
+ENDGROUP
+! ---------------------------------------------------------------------
+! Every implicit variable is noted where it is first used, for code
+! that is to have none: --group=lint-implicit-all
+! ---------------------------------------------------------------------
+GROUP lint-implicit-all, OFF, FINAL
+BUILTIN ImplicitVarsAll                              ! loop i# = 1 to 10
+ENDGROUP
+! ---------------------------------------------------------------------
+! A control that a user types into, whose picture is not the size of
+! the field it edits, is pointed out.
+!
+!     ! #Possible bug: ENTRY(@s20) takes 20 characters, and Name holds 40 - a longer value is not shown whole, and is cut to 20 when it is edited
+!     ENTRY(@s20),AT(60,20,80,10),USE(Name)
+!
+! A field is often made longer, and a window that edits it missed.
+! Reported: ENTRY, COMBO and SPIN with a string picture @sN whose USE
+! is a STRING, CSTRING or PSTRING the file declares, when N is not what
+! the field holds - shorter cuts the value when it is edited, longer
+! loses what is typed past the end. A number picture @n on a DECIMAL or
+! PDECIMAL is read the same way, for its digits before the point and its
+! decimal places. Only the comment is added; no code changes - unless
+! --fix=lint-picture-width asks for the fix to be written instead.
+!
+! FINAL, as lint-leak is. To turn it off: --nogroup=lint-picture-width
+! ---------------------------------------------------------------------
+GROUP lint-picture-width, FINAL
+BUILTIN PictureWidth                                 ! ENTRY(@s20) on a STRING(40)
+ENDGROUP
+! ---------------------------------------------------------------------
+! A control that only shows its field, with a picture shorter than the
+! field, is noted - a window or report STRING, or a READONLY entry.
+!
+!     ! #Note: STRING(@s20) shows 20 characters of Note, which holds 200
+!
+! A short display is often meant, so this is off unless asked for:
+! --group=lint-picture-display
+! ---------------------------------------------------------------------
+GROUP lint-picture-display, OFF, FINAL
+BUILTIN PictureDisplay                               ! STRING(@s20) on a STRING(200)
+ENDGROUP
+! ---------------------------------------------------------------------
+! A number picture with no sign, on a DECIMAL or PDECIMAL field, is
+! noted: a negative value is shown without its minus.
+!
+!     ! #Note: ENTRY(@n9.2) has no sign, and Amount can be negative - a negative value is shown without its minus
+!
+! Many amounts are never negative, so this is off unless asked for:
+! --group=lint-picture-sign
+! ---------------------------------------------------------------------
+GROUP lint-picture-sign, OFF, FINAL
+BUILTIN PictureSign                                  ! ENTRY(@n9.2) on a DECIMAL(7,2)
+ENDGROUP
+! ---------------------------------------------------------------------
+! A whole-number variable given a result with a fraction is pointed out.
+!
+!     ! #Possible bug: tax takes a result that can have a fraction - tax is a LONG, so the fraction is cut off, not rounded. ROUND or INT says which is meant
+!     tax = amount * 0.15
+!
+! A LONG, SHORT, BYTE, USHORT or ULONG keeps the whole part and drops
+! the rest: 2.99 is stored as 2. Reported: a multiplication by a number
+! written with a fraction, such as 0.15 or 1.5, and a division by one
+! that is 1 or more, such as 2.5. A plain division such as total / count
+! is never reported, nor anything inside ROUND, INT or another call.
+! Only the comment is added; no code changes.
+!
+! FINAL, as lint-leak is. To turn it off: --nogroup=lint-real-to-integer
+! ---------------------------------------------------------------------
+GROUP lint-real-to-integer, FINAL
+BUILTIN RealToInteger                                ! n = total * 0.15 with n a LONG cuts the fraction off
+ENDGROUP
+! ---------------------------------------------------------------------
+! A STRING tested as true or false, and a number compared with a blank
+! text, are pointed out.
+!
+!     ! #Possible bug: done is a STRING used as true or false - a STRING is true whenever it is not blank, so it is true when it holds the text 0 as well
+!     if done then break.
+!
+!     ! #Possible bug: count is a number compared with a blank text - the two are compared as numbers, so the test is true whenever count is 0
+!     if count = '' then return.
+!
+! A STRING is true when it holds anything but spaces, the text 0
+! included. Reported only for a STRING the procedure declares and gives
+! nothing but the text 0 and the text 1, so it is a yes-or-no switch. A
+! number compared with two quotes is compared as a number, and blank
+! counts as 0. Only the comment is added; no code changes.
+!
+! FINAL, as lint-leak is. To turn it off: --nogroup=lint-string-flag
+! ---------------------------------------------------------------------
+GROUP lint-string-flag, FINAL
+BUILTIN StringAsFlag                                 ! if done, where done is a STRING given only '0' and '1'
+ENDGROUP
+! ---------------------------------------------------------------------
+! OFF. A reference used with no NULL test, in a procedure that tests the
+! same reference for NULL somewhere else, is noted.
+!
+!     if ~self.log &= NULL then self.log.Flush().
+!     ! #Note: self.log is used here with no NULL test, and this procedure tests it for NULL elsewhere
+!     self.log.Close()
+!
+! The test shows the reference can be NULL here. Only the comment is
+! added; no code changes. One comment for one reference in a procedure.
+! Nothing is said after `if x &= NULL`, whose lines may leave or give x
+! an object, after `x &= ` something, or after a DO or a call that may
+! have given it one.
+!
+! Off, because a procedure often knows more than its lines show. To turn
+! it on: --group=lint-untested-null
+! ---------------------------------------------------------------------
+GROUP lint-untested-null, OFF, FINAL
+BUILTIN UntestedNull                                 ! x.name with no NULL test, where the procedure tests x &= NULL elsewhere
+ENDGROUP
+! ---------------------------------------------------------------------
+! OFF. A queue field read after a GET that was never tested is noted.
+!
+!     get(q, n)
+!     ! #Note: q.name is read after a GET with no errorcode() test - when the GET fails, this is not the row asked for
+!     x = q.name
+!
+! A GET that finds no row says so only through ERRORCODE(). Only the
+! comment is added; no code changes. Nothing is said when ERRORCODE() or
+! ERROR() is named between the two, or a procedure of the program that
+! reads it is called, when the procedure counted the queue
+! above the GET with RECORDS(q), or once the block the GET is in closes.
+!
+! Off, because much code leaves the test out on purpose where the row is
+! known to be there. To turn it on: --group=lint-untested-get
+! ---------------------------------------------------------------------
+GROUP lint-untested-get, OFF, FINAL
+BUILTIN UntestedGet                                  ! get(q, n) then q.name with no errorcode() test
+ENDGROUP
+! ---------------------------------------------------------------------
+! A statement that changes or opens a FILE - ADD, PUT, DELETE, OPEN and
+! the like - with no ERRORCODE() test after it is pointed out.
+!
+!     ! #Possible bug: add(Customer) is not tested - if it fails, the record is not added, and nothing says so
+!
+! To turn it off: --nogroup=lint-untested-write
+! ---------------------------------------------------------------------
+GROUP lint-untested-write, FINAL
+BUILTIN UntestedWrite                                ! add(Customer) with no errorcode() after it
+ENDGROUP
+! ---------------------------------------------------------------------
+! A string variable compared with the number 0 is pointed out. The
+! compare is numeric, so a blank, or text with no digits, equals 0.
+!
+!     ! #Possible bug: Code is a STRING compared with the number 0 - the compare is numeric, so a blank, or any text with no digits such as 'ABC', equals 0
+!
+! Code that checks a string holds digits and then compares it with 0 does
+! so on purpose, so this is off unless asked for: --group=lint-string-zero
+! ---------------------------------------------------------------------
+GROUP lint-string-zero, OFF, FINAL
+BUILTIN StringZero                                   ! if Code = 0, with Code a STRING
+ENDGROUP
+! ---------------------------------------------------------------------
+! A procedure parameter that nothing in the procedure uses is noted.
+! A callback takes parameters it does not need, so this is off unless
+! asked for: --group=lint-unused-param
+!
+!     ! #Note: pCopies is never used in PrintInvoice
+! ---------------------------------------------------------------------
+GROUP lint-unused-param, OFF, FINAL
+BUILTIN UnusedParam                                  ! PrintInvoice PROCEDURE(LONG pId, BYTE pCopies), pCopies unused
+ENDGROUP
+! ---------------------------------------------------------------------
+! A variable declared in a wider scope than its uses need is noted: a
+! global that one procedure uses, or a procedure's local that one of
+! its routines uses. Nothing is moved, and a variable often sits where
+! it is on purpose, so this is off unless asked for:
+! --group=lint-smaller-scope
+!
+!     ! #Note: Total is used only in PrintInvoice - it could be a local of PrintInvoice, STATIC to keep its value between calls
+!     ! #Note: i is used only in the routine AddLine - it could be declared in the DATA of AddLine
+! ---------------------------------------------------------------------
+GROUP lint-smaller-scope, OFF, FINAL
+BUILTIN SmallerScope                                 ! Total in the program's data, used in PrintInvoice only
+ENDGROUP
+! ---------------------------------------------------------------------
+! A local that carries ,AUTO and may be read before it is set is
+! pointed out, and left as it is. An ordinary run fixes it instead:
+! AutoCheck takes the ,AUTO off. So this is off, and on in the lint
+! style, which changes no code: --group=lint-auto-read
+!
+!     ! #Possible bug: total is AUTO and may be read before it is set - it then starts with whatever was in memory. Without ,AUTO it starts at zero
+! ---------------------------------------------------------------------
+GROUP lint-auto-read, OFF, FINAL
+BUILTIN AutoCheck, LINT                              ! total LONG,AUTO read before the first store
+ENDGROUP
+! ---------------------------------------------------------------------
+! A procedure started with START() that stores into global or module
+! data not declared ,THREAD - or uses a FILE not declared ,THREAD - is
+! pointed out. Every thread shares that data.
+!
+!     ! #Possible bug: Counter is global and not THREAD, and PrintInvoice is started on a thread of its own - every thread shares it
+!
+! To turn it off: --nogroup=lint-thread-global
+! ---------------------------------------------------------------------
+GROUP lint-thread-global, FINAL
+BUILTIN ThreadGlobal                                 ! Counter += 1 in a STARTed procedure
+ENDGROUP
+! ---------------------------------------------------------------------
+! A FILE a procedure declares in its own data and uses with no OPEN in
+! the procedure is pointed out: nothing else can have opened it.
+!
+!     ! #Possible bug: Tmp is declared in this procedure and never opened here - every read and write of it fails
+!
+! To turn it off: --nogroup=lint-local-file-unopened
+! ---------------------------------------------------------------------
+GROUP lint-local-file-unopened, FINAL
+BUILTIN LocalFileUnopened                            ! set(Tmp), Tmp a local FILE, no open(Tmp)
+ENDGROUP
+! ---------------------------------------------------------------------
+! A file a procedure opens and never closes is noted. A main program
+! often opens its files for the whole run on purpose, so this is off
+! unless asked for: --group=lint-file-left-open
+!
+!     ! #Note: Customer is opened here and not closed in this procedure
+! ---------------------------------------------------------------------
+GROUP lint-file-left-open, OFF, FINAL
+BUILTIN FileLeftOpen                                 ! open(Customer), no close(Customer)
+ENDGROUP
+! ---------------------------------------------------------------------
+! A number a BYTE, SHORT, USHORT, LONG, SIGNED or ULONG cannot hold -
+! stored in it, compared with it, or counted to by a LOOP - is pointed out.
+!
+!     ! #Possible bug: b is a BYTE, which holds 0 to 255, so b = 300 stores 44
+!
+! To turn it off: --nogroup=lint-number-range
+! ---------------------------------------------------------------------
+GROUP lint-number-range, FINAL
+BUILTIN NumberRange                                  ! b = 300, b a BYTE
+ENDGROUP
+! ---------------------------------------------------------------------
+! A loop whose test nothing in the loop can change is pointed out.
+!
+!     ! #Possible bug: nothing in this loop changes n, so its test gives the same answer on every pass
+!     loop while n < 10
+!       total += step
+!     end
+!
+! Such a loop runs for ever, or not at all - nearly always a line such as
+! `n += 1` was left out. Only the comment is added; no code changes.
+! Nothing is said about a loop with a BREAK, a RETURN or a DO in it, about
+! a test that holds a call, a field or a parameter, or where the variable
+! is handed to a call anywhere in the procedure.
+!
+! FINAL, as lint-leak is. To turn it off: --nogroup=lint-loop-never-changes
+! ---------------------------------------------------------------------
+GROUP lint-loop-never-changes, FINAL
+BUILTIN LoopNeverChanges                             ! loop while n < 10 with nothing that changes n
+ENDGROUP
+! ---------------------------------------------------------------------
+! A LOOP whose body changes the variable it counts up to is pointed out.
+!
+!     loop i = 1 to last
+!       ! #Possible bug: last is the limit of the LOOP this line is in - the limit is read again on every pass, so changing it changes where the loop stops
+!       last -= 1
+!     end
+!
+! The limit of a LOOP is read again before every pass, so the loop stops
+! somewhere other than where it set out to. Nothing is said when the
+! limit is a number, a call or a sum, when BREAK, RETURN or EXIT follows
+! the change, or when the body sets the counter too. Only the comment is
+! added; no code changes.
+!
+! FINAL, as lint-leak is. To turn it off: --nogroup=lint-loop-limit
+! ---------------------------------------------------------------------
+GROUP lint-loop-limit, FINAL
+BUILTIN LoopLimitChanged                             ! loop i = 1 to last ... last -= 1
+ENDGROUP
+! ---------------------------------------------------------------------
+! A NOT straight in front of a comparison with = gets a note.
+!
+!     ! #Note: not a = ... compares first and then reverses the answer, so it is true when the two differ - a <> ... says the same plainly
+!     if not a = b then x = 1.
+!
+! Clarion compares first and applies NOT to the answer, so the line is
+! right as it stands; the note is for a reader who takes the NOT as
+! belonging to `a` alone. Nothing is said for `not (a = b)`, for `~found`,
+! for `not q &= NULL`, or for any comparison but =. Only the comment is
+! added; no code changes.
+!
+! OFF unless asked for: the line is right as it stands. FINAL, as
+! lint-leak is. By hand: --group=lint-not-compare
+! ---------------------------------------------------------------------
+GROUP lint-not-compare, OFF, FINAL
+BUILTIN NotCompare                                   ! not a = b is read as not (a = b)
+ENDGROUP
+! ---------------------------------------------------------------------
+! An = written where a reference needs &= is pointed out, and an &=
+! written for a variable that is not a reference.
+!
+!     ! #Possible bug: q = NULL does not clear the reference - q &= NULL does
+!     q = NULL
+!
+!     ! #Possible bug: a = b copies what b holds and leaves a pointing where it did - a &= b makes it the same object
+!     a = b
+!
+! A reference is set, cleared and tested with &=. Reported: `q = NULL`
+! as a statement or a test, `a = b` between two references to objects or
+! to queues, and `n &= ...` for a plain variable. Nothing is said for
+! `s = t` between two references to a STRING or a number, which copies
+! the value as it should, or for a queue row copied and then added, put
+! back or used as the key of a GET, or copied straight after the two
+! references changed places. Only the comment is added; no code
+! changes.
+!
+! FINAL, as lint-leak is. To turn it off: --nogroup=lint-ref-assign
+! ---------------------------------------------------------------------
+GROUP lint-ref-assign, FINAL
+BUILTIN RefAssign                                    ! q = NULL where q &= NULL was meant
+ENDGROUP
+! ---------------------------------------------------------------------
+! An INSTRING whose first argument is longer than its second can hold.
+!
+!     ! #Possible bug: instring looks for its first argument inside its second - Name holds 20 characters and 'abc' only 3, so this is always 0. Were the two meant the other way round?
+!     if instring(Name, 'abc', 1, 1)
+!
+! INSTRING looks for its first argument inside its second, and a fixed
+! STRING(n) is always n characters long. Read only where both lengths
+! are sure: a text in quotes, or a name declared STRING(n) (CSTRING(n)
+! and PSTRING(n) as the text searched). Only the comment is added; no
+! code changes.
+!
+! FINAL, as lint-leak is. To turn it off: --nogroup=lint-instring-order
+! ---------------------------------------------------------------------
+GROUP lint-instring-order, FINAL
+BUILTIN InstringOrder                                ! instring(x, ...) where x is longer than what it searches
+ENDGROUP
+! ---------------------------------------------------------------------
+! An INSTRING with no step, looking for two characters or more.
+!
+!     ! #Possible bug: instring with no step moves along by the length of 'ab', 2 characters at a time: it finds 'ab' only where it starts at position 1, 3, 5 and so on, and answers the number of the step that found it, not the position - instring('ab', Line, 1, 1) looks at every position and answers the position
+!     p = instring('ab', Line)
+!
+! With no step INSTRING moves along by the length of what it looks for.
+! Nothing is said when the text searched is in quotes or is declared
+! with a value: that is a table, searched by the width of its entries.
+! Only the comment is added; no code changes.
+!
+! FINAL, as lint-leak is. To turn it off: --nogroup=lint-instring-step
+! ---------------------------------------------------------------------
+GROUP lint-instring-step, FINAL
+BUILTIN InstringStep                                 ! instring('ab', s) with no step
+ENDGROUP
+! ---------------------------------------------------------------------
+! A parameter that may be left out, passed by address, and used with no
+! OMITTED() test anywhere in the procedure.
+!
+!     Report  PROCEDURE(STRING pTitle, <*LONG pCount>)
+!       CODE
+!       ! #Possible bug: pCount can be left out by the caller, and nothing in Report tests omitted(pCount) - a number passed by address, or an object, that is left out has nothing behind it, and using it stops the program
+!       pCount += 1
+!
+! A parameter passed by value that is left out is given a blank or a 0,
+! and is not reported. Only the comment is added; no code changes.
+!
+! FINAL, as lint-leak is. To turn it off: --nogroup=lint-omitted-param
+! ---------------------------------------------------------------------
+GROUP lint-omitted-param, FINAL
+BUILTIN OmittedUnchecked                             ! a parameter that may be left out, used with no omitted() test
+ENDGROUP
+! ---------------------------------------------------------------------
+! = where &= was meant, on a field that is a reference, or between two
+! references in a test.
+!
+!     ! #Possible bug: self.Lines = NULL does not test the reference - self.Lines &= NULL does
+!     if self.Lines = NULL then self.Lines &= NEW LineQ.
+!
+! The places lint-ref-assign leaves alone. Only the comment is added;
+! no code changes.
+!
+! FINAL, as lint-leak is. To turn it off: --nogroup=lint-ref-compare
+! ---------------------------------------------------------------------
+GROUP lint-ref-compare, FINAL
+BUILTIN RefCompare                                   ! self.q = NULL, or a = b between two references in a test
+ENDGROUP
+! ---------------------------------------------------------------------
+! A constant standing alone as a part of a test.
+!
+!     ! #Possible bug: 'B' stands alone after OR - a text that is not blank is always true, so this whole test is always true. Write the comparison again: Code = 'B'
+!     if Code = 'A' or 'B'
+!
+! A comparison is worked out before OR, so 'B' is tested by itself.
+! Nothing is said for a test that is one constant, such as if 0, or for
+! a name. Only the comment is added; no code changes.
+!
+! FINAL, as lint-leak is. To turn it off: --nogroup=lint-bare-constant
+! ---------------------------------------------------------------------
+GROUP lint-bare-constant, FINAL
+BUILTIN BareConstantTest                             ! x = 'A' or 'B'
+ENDGROUP
+! ---------------------------------------------------------------------
+! A plain LOOP that nothing inside it can leave.
+!
+!     ! #Possible bug: nothing leaves this LOOP - it has no BREAK, RETURN or GOTO, so once it starts it never ends
+!     loop
+!       next(Orders)
+!       Total += ORD:Amount
+!     end
+!
+! Nothing is said when the loop calls anything of the program's own, a
+! routine, HALT, STOP, SLEEP or YIELD. Only the comment is added; no
+! code changes.
+!
+! FINAL, as lint-leak is. To turn it off: --nogroup=lint-endless-loop
+! ---------------------------------------------------------------------
+GROUP lint-endless-loop, FINAL
+BUILTIN EndlessLoop                                  ! a LOOP with no way out
+ENDGROUP
+! ---------------------------------------------------------------------
+! A division by a value the code shows to be 0.
+!
+!     loop i = 0 to 9
+!       ! #Possible bug: i is 0 on the first pass of this loop, and this line divides by it - Clarion gives 0 for it with no error, a REAL gives infinity, and % of whole numbers stops the program
+!       Share = Total / i
+!     end
+!
+! The counter of a loop from 0, or a name inside if n = 0. Only the
+! comment is added; no code changes.
+!
+! FINAL, as lint-leak is. To turn it off: --nogroup=lint-zero-divisor
+! ---------------------------------------------------------------------
+GROUP lint-zero-divisor, FINAL
+BUILTIN ZeroDivisor                                  ! a division by a value the code shows to be 0
+ENDGROUP
+! ---------------------------------------------------------------------
+! A product of whole-number variables stored in a REAL or a DECIMAL.
+!
+!     ! #Hint: Qty * Price is worked out as a LONG before it is stored in Total, so a product past 2,147,483,647 comes out wrong although Total could hold it - Total = Qty, then Total = Total * Price, works it out in Total's own type
+!     Total = Qty * Price
+!
+! Off unless asked for, since most such products are small. Only the
+! comment is added; no code changes.
+!
+! FINAL, as lint-leak is. Off unless asked for: --group=lint-whole-product
+! ---------------------------------------------------------------------
+GROUP lint-whole-product, OFF, FINAL
+BUILTIN WholeProduct                                 ! Total = Qty * Price into a REAL or DECIMAL
+ENDGROUP
+! ---------------------------------------------------------------------
+! FORMAT() of a DECIMAL with a number picture too narrow for it.
+!
+!     ! #Note: format(Amount, @n6.2) shows 3 digits before the point, and Amount holds 7 - a larger value comes out as a row of # signs
+!     Line = format(Amount, @n6.2)
+!
+! Off unless asked for, as lint-picture-display is: a short picture is
+! often meant. Only the comment is added; no code changes.
+!
+! FINAL, as lint-leak is. Off unless asked for: --group=lint-format-width
+! ---------------------------------------------------------------------
+GROUP lint-format-width, OFF, FINAL
+BUILTIN FormatWidth                                  ! format(Amount, @n6.2) too narrow for a DECIMAL
+ENDGROUP
+! ---------------------------------------------------------------------
+! A reference used and never pointed at anything.
+!
+!     ! #Possible bug: Lines is a reference, and nothing in LoadLines points it at anything - it is NULL here. Point it at something first, with Lines &= ...
+!     free(Lines)
+!
+! Nothing is said once the procedure has any &= after the name, hands it
+! to a procedure of its own, or keeps it STATIC or THREAD. Only the comment is added; no
+! code changes.
+!
+! FINAL, as lint-leak is. To turn it off: --nogroup=lint-unbound-ref
+! ---------------------------------------------------------------------
+GROUP lint-unbound-ref, FINAL
+BUILTIN UnboundRef                                   ! a reference used and never pointed at anything
+ENDGROUP
+! ---------------------------------------------------------------------
+! A procedure that returns a value, whose code can reach its end
+! without a RETURN of one.
+!
+!     ! #Possible bug: Total returns a value, and its code can reach the end after this line without a RETURN - the compiler does not say so, and the caller gets whatever was left over, which differs between builds
+!     Count += 1
+!
+! Only the comment is added; no code changes.
+!
+! FINAL, as lint-leak is. To turn it off: --nogroup=lint-no-return-value
+! ---------------------------------------------------------------------
+GROUP lint-no-return-value, FINAL
+BUILTIN NoReturnValue                                ! a function that can end without returning a value
+ENDGROUP
+! ---------------------------------------------------------------------
+! A position used with no test that the search found anything is
+! pointed out.
+!
+!     p = instring(',', s, 1, 1)
+!     ! #Possible bug: p is used as a position here with no test that instring found anything - it is 0 when nothing is found
+!     name = s[1 : p - 1]
+!
+! A search answers 0 when it finds nothing: s[0] is outside the string,
+! and s[1 : -1] ends before it starts. Reported only when the use follows
+! the search with no IF, LOOP, CASE or other test between, and nothing
+! else names p. Only the comment is added; no code changes.
+!
+! FINAL, as lint-leak is. To turn it off: --nogroup=lint-unchecked-position
+! ---------------------------------------------------------------------
+GROUP lint-unchecked-position, FINAL
+BUILTIN UncheckedPosition                            ! p = instring(...) then s[p] with no test of p
+ENDGROUP
+! ---------------------------------------------------------------------
+! A two-value CHOOSE that is picked by a number is pointed out.
+!
+!     ! #Possible bug: CHOOSE picks by number here - 1 gives the first value, any other number the last. Compare it with 0 if yes or no was meant
+!     r = choose(instring(',', s, 1, 1), 'has a comma', 'has none')
+!
+! Given a number, CHOOSE picks by position: 1 the first value, 2 the
+! second, any other number the last. A comma at position 5 gives
+! 'has none'. Reported: INSTRING, STRPOS, ERRORCODE, FILEERRORCODE, BAND
+! with an even number, and RECORDS, LEN, SIZE or POINTER between TRUE and
+! FALSE or 1 and 0. A plain variable is never reported. Only the comment
+! is added; no code changes.
+!
+! FINAL, as lint-leak is. To turn it off: --nogroup=lint-choose-number
+! ---------------------------------------------------------------------
+GROUP lint-choose-number, FINAL
+BUILTIN ChooseByNumber                               ! choose(instring(...), a, b) picks by position
+ENDGROUP
+! ---------------------------------------------------------------------
+! A ROUTINE's own variable that is counted on to last is pointed out.
+!
+!     Once routine
+!       data
+!     done  byte
+!       code
+!       ! #Possible bug: done is declared in this ROUTINE and starts afresh on every DO - it always holds its first value here
+!       if done then exit.
+!       done = 1
+!
+! A routine's own data is made afresh on every DO, so `done` is 0 at
+! that IF every time and the routine never leaves early. Declare the
+! variable in the procedure if it is meant to last. Only the comment is
+! added; no code changes. Nothing is said unless the variable is tested
+! first and stored into afterwards, outside every LOOP.
+!
+! FINAL, as lint-leak is. To turn it off: --nogroup=lint-routine-data
+! ---------------------------------------------------------------------
+GROUP lint-routine-data, FINAL
+BUILTIN RoutineDataLasts                             ! a routine's flag tested before the routine sets it
+ENDGROUP
+! ---------------------------------------------------------------------
+! An OMIT or COMPILE that ends on its own line is pointed out.
+!
+!     ! #Possible bug: this OMIT ends on its own line, where its end marker is written again - the lines below are not left out
+!     omit('***')                  ! the old way, down to the ***
+!     message('old')
+!     ! ***
+!
+! A block ends at the first line that holds its end marker, and the
+! directive's own line counts, after its closing bracket. A comment there
+! that names the marker ends the block at once, so nothing below is left
+! out. Only the comment is added; no code changes. Nothing is said for a
+! block that ends on a later line.
+!
+! FINAL, as lint-leak is. To turn it off: --nogroup=lint-block-end-marker
+! ---------------------------------------------------------------------
+GROUP lint-block-end-marker, FINAL
+BUILTIN BlockEndMarker                               ! the end marker is on the directive's own line
+ENDGROUP
+! ---------------------------------------------------------------------
+! A CASE value that can never be chosen is pointed out.
+!
+!     case code
+!     of 1
+!       r = 'one'
+!     ! #Possible bug: 1 can never be chosen here - an earlier OF of this CASE already takes it
+!     of 1
+!       r = 'uno'
+!     end
+!
+! A CASE runs the first OF that matches and no other. The same number,
+! quoted constant or name in a later OF, or a value inside an earlier
+! range such as `of 1 to 10`, never gets there. Only the comment is
+! added; no code changes. Nothing is said where it would be a guess: a
+! value that is worked out, or a name that may be a call.
+!
+! FINAL, as lint-leak is. To turn it off: --nogroup=lint-dead-case-value
+! ---------------------------------------------------------------------
+GROUP lint-dead-case-value, FINAL
+BUILTIN DeadCaseValue                                ! of 1 after an earlier of 1, or after of 1 to 10
+ENDGROUP
+! ---------------------------------------------------------------------
+! A test written twice, where the second can never matter, is pointed out.
+!
+!     if n = 1
+!       x = 10
+!     ! #Possible bug: this test is the same as an earlier one in this IF, so this branch never runs
+!     elsif n = 1
+!       x = 20
+!     end
+!
+!     ! #Possible bug: a = 1 is tested twice in this condition
+!     if a = 1 or b = 2 or a = 1 then x = 1.
+!
+! Either is nearly always a slip for another name or value. Only the
+! comment is added; no code changes. Nothing is said where the second
+! test may answer differently after all: a call in it, or a name the
+! file does not declare as data.
+!
+! FINAL, as lint-leak is. To turn it off: --nogroup=lint-repeated-test
+! ---------------------------------------------------------------------
+GROUP lint-repeated-test, FINAL
+BUILTIN RepeatedTest                                 ! elsif n = 1 after if n = 1; a = 1 or a = 1
+ENDGROUP
+! ---------------------------------------------------------------------
+! A character code or a repeat count left unfinished inside quotes is
+! pointed out.
+!
+!     ! #Possible bug: a single < before a digit inside the quotes is not a character code - close it with >, or write < twice to mean the character
+!     msg = 'line<13,10'
+!
+! Inside quotes a < starts a character code ('<13,10>') and a { starts a
+! repeat count ('*{20}'). A < or { with a digit after it that does not
+! finish as one is most likely a slip. Only the comment is added; no code
+! changes. A < or { with anything else after it is an ordinary character
+! and is left alone: '<br />', 'a < b'.
+!
+! FINAL, as lint-leak is. To turn it off: --nogroup=lint-literal
+! ---------------------------------------------------------------------
+GROUP lint-literal, FINAL
+BUILTIN LitLoneMark                                  ! a single less-than sign or opening brace inside quotes
+ENDGROUP
+! ---------------------------------------------------------------------
+! An IF whose two halves hold the same code is pointed out.
+!
+!     ! #Possible bug: both halves of this IF hold the same code - was one meant to differ?
+!     if pMode = 1
+!       total += amount
+!     else
+!       total += amount
+!     end
+!
+! The test makes no difference to what runs, so one half was probably
+! meant to do something else. Only the comment is added; no code changes.
+! Nothing is said about an IF with an ELSIF, about two empty halves, or
+! about halves that hold the same lines in another order.
+!
+! FINAL, as lint-leak is. To turn it off: --nogroup=lint-same-branches
+! ---------------------------------------------------------------------
+GROUP lint-same-branches, FINAL
+BUILTIN SameBranches                                 ! both halves of an IF are the same code
+ENDGROUP
+! ---------------------------------------------------------------------
+! A DELETE in a loop that counts up through the same queue is pointed out.
+!
+!     loop i = 1 to records(q)
+!       get(q, i)
+!       ! #Possible bug: delete(q) in a loop counting up through q skips the row after each one deleted - count down (to 1 by -1)
+!       if q.n = 0 then delete(q).
+!     end
+!
+! Deleting row i moves the later rows up by one, and the loop goes on to
+! i + 1, so the row after each deleted row is never looked at. Only the
+! comment is added; no code changes. Nothing is said about a loop that
+! counts down, that steps its counter back, or that leaves after the
+! DELETE with a BREAK or a RETURN.
+!
+! FINAL, as lint-leak is. To turn it off: --nogroup=lint-delete-in-loop
+! ---------------------------------------------------------------------
+GROUP lint-delete-in-loop, FINAL
+BUILTIN DeleteInLoop                                 ! delete(q) in a loop counting up through q
+ENDGROUP
+! ---------------------------------------------------------------------
+! A DISPLAY that names no control, inside a loop, is pointed out.
+!
+!     loop i = 1 to records(q)
+!       ?Progress{PROP:Progress} = i
+!       ! #Hint: display() redraws every control of the window on every pass of this loop - display(?Control) redraws only the controls named, or call display() once after the loop
+!       display()
+!     end
+!
+! display() redraws every control of the window, and in a loop it does
+! so on every pass. Only the comment is added; no code changes. Nothing
+! is said about a DISPLAY that names a control, or one inside an ACCEPT
+! in the loop.
+!
+! FINAL, as lint-leak is. To turn it off: --nogroup=lint-display-in-loop
+! ---------------------------------------------------------------------
+GROUP lint-display-in-loop, FINAL
+BUILTIN DisplayInLoop                                ! display() with no control named, inside a loop
+ENDGROUP
+! ---------------------------------------------------------------------
+! A text built up in a long STRING inside a loop is pointed out.
+!
+!     loop i = 1 to records(LineQ)
+!       get(LineQ, i)
+!       ! #Hint: list is built up inside this loop - every pass copies all of it again, and past 1000 characters the rest is cut off with no error; a StringTheory and its append() do neither
+!       list = clip(list) & LineQ.Text & ','
+!     end
+!
+! Each pass copies the whole text again, so the time grows with the
+! square of its length, and past the STRING's size the rest is cut off
+! without a word. Only the comment is added; no code changes. Nothing is
+! said about a STRING shorter than 256 characters.
+!
+! FINAL, as lint-leak is. To turn it off: --nogroup=lint-concat-in-loop
+! ---------------------------------------------------------------------
+GROUP lint-concat-in-loop, FINAL
+BUILTIN ConcatInLoop                                 ! x = clip(x) & ... inside a loop, x a STRING of 256 or more
+ENDGROUP
+! ---------------------------------------------------------------------
+! A file read from its first record to its last to keep the records of
+! one value is pointed out, when a KEY of the file begins with that field.
+!
+!     set(Orders)
+!     ! #Hint: Orders is read from its first record to its last to keep those where ORD:CustId = wantId - ORD:CustKey begins with ORD:CustId: put wantId in ORD:CustId, SET(ORD:CustKey, ORD:CustKey) and BREAK when ORD:CustId <> wantId, to read only those records (in key order)
+!     loop
+!       next(Orders)
+!       if errorcode() then break.
+!       if ORD:CustId <> wantId then cycle.
+!       total += ORD:Amount
+!     end
+!
+! Read through the key, only those records are read. They then come in
+! the key's order, so the code is not changed: only the comment is added.
+! The FILE is read from this file or from the PROGRAM module.
+!
+! FINAL, as lint-leak is. To turn it off: --nogroup=lint-file-read-whole
+! ---------------------------------------------------------------------
+GROUP lint-file-read-whole, FINAL
+BUILTIN FileReadWhole                                ! set(F) ; loop ; next(F) ; ... if F:x <> v then cycle. - name the KEY on F:x
+ENDGROUP
+! ---------------------------------------------------------------------
+! A StringTheory or a QUEUE in a routine's DATA, where the routine is
+! DOne inside a loop, is pointed out.
+!
+!     CountWords routine
+!       data
+!     ! #Hint: words is built and destroyed at every DO of CountWords, which is done inside a loop - in the procedure's data it is built once per call, if CountWords sets it before reading it
+!     words   StringTheory
+!       code
+!
+! Only the comment is added; no code changes.
+!
+! FINAL, as lint-leak is. To turn it off: --nogroup=lint-routine-data-built
+! ---------------------------------------------------------------------
+GROUP lint-routine-data-built, FINAL
+BUILTIN RoutineDataHint                              ! a StringTheory or QUEUE in the DATA of a routine DOne inside a loop
+ENDGROUP
+! ---------------------------------------------------------------------
+! A file opened and closed again on every pass of a loop is pointed out.
+!
+!     loop i = 1 to records(OrderQ)
+!       get(OrderQ, i)
+!       ! #Hint: Orders is opened and closed on every pass of this loop - open it once before the loop and close it after, if nothing in the loop needs it closed
+!       open(Orders)
+!       ...
+!       close(Orders)
+!     end
+!
+! Only the comment is added; no code changes.
+!
+! FINAL, as lint-leak is. To turn it off: --nogroup=lint-open-in-loop
+! ---------------------------------------------------------------------
+GROUP lint-open-in-loop, FINAL
+BUILTIN OpenCloseInLoop                              ! open(x) and close(x) both inside one loop
+ENDGROUP
+! ---------------------------------------------------------------------
+! A property read in the test of loop while / loop until is pointed out,
+! where nothing in the loop can change the window.
+!
+!     ! #Hint: ?List{PROP:Items} is asked of the window on every pass of this loop's test - read it into a variable before the loop, if nothing in the loop changes it
+!     loop while j <= ?List{PROP:Items}
+!       j += 1
+!     end
+!
+! Only the comment is added; no code changes.
+!
+! FINAL, as lint-leak is. To turn it off: --nogroup=lint-prop-in-loop-test
+! ---------------------------------------------------------------------
+GROUP lint-prop-in-loop-test, FINAL
+BUILTIN PropInLoopTest                               ! x{PROP:y} read in a loop while / until test
+ENDGROUP
+! ---------------------------------------------------------------------
+! A variable compared with itself, or assigned to itself, is pointed out.
+!
+!     ! #Possible bug: n is compared with itself - the answer is always the same
+!     if n = n then x = 1.
+!
+!     ! #Possible bug: total is assigned to itself - the line does nothing
+!     total = total
+!
+! Either is nearly always a slip for another name. Only the comment is
+! added; no code changes. Nothing is said where the two sides may differ
+! after all: a call, a property, a name the file does not declare as
+! data, or a REAL compared with itself.
+!
+! FINAL, as lint-leak is. To turn it off: --nogroup=lint-self-compare
+! ---------------------------------------------------------------------
+GROUP lint-self-compare, FINAL
+BUILTIN SelfCompare                                  ! n = n in a test, or total = total as a line
+ENDGROUP
+! ---------------------------------------------------------------------
+! A number compared with a text that has letters and no digits is
+! pointed out. The compare is numeric, and such a text counts as 0, so
+! the test is true only when the number is 0.
+!
+!     ! #Possible bug: Status is a BYTE compared with the text 'Active' - the compare is numeric, and a text with no digits counts as 0, so this tests Status = 0
+!
+! FINAL, as lint-leak is. To turn it off: --nogroup=lint-number-text
+! ---------------------------------------------------------------------
+GROUP lint-number-text, FINAL
+BUILTIN NumberText                                   ! if Status = 'Active', Status a BYTE
+ENDGROUP
+! ---------------------------------------------------------------------
+! A STRING, CSTRING or PSTRING compared with a text longer than it can
+! hold is pointed out: the two are never equal.
+!
+!     ! #Possible bug: Grade holds 2 characters and is compared with 'ABC', which has 3 - the two are never equal, so this is never true
+!
+! FINAL, as lint-leak is. On by default; --nogroup=lint-text-too-long turns it off.
+! ---------------------------------------------------------------------
+GROUP lint-text-too-long, FINAL
+BUILTIN TextTooLong                                  ! if Grade = 'ABC', Grade a STRING(2)
+ENDGROUP
+! ---------------------------------------------------------------------
+! An OF of a CASE on FIELD(), ACCEPTED(), SELECTED() or FOCUS() that
+! names a control the procedure's window does not have is pointed out.
+!
+!     ! #Possible bug: ?Savee is not a control of Window, the window this procedure declares - a mistyped name, or a control of another window?
+!
+! A frame's toolbar sends the events of its buttons to the MDI window in
+! front, which may handle them on purpose, so this is off unless asked
+! for. FINAL, as lint-leak is. --group=lint-unknown-control
+! ---------------------------------------------------------------------
+GROUP lint-unknown-control, OFF, FINAL
+BUILTIN UnknownControl                               ! of ?Savee, the window has ?Save
+ENDGROUP
+! ---------------------------------------------------------------------
+! A GET of a queue by a field of it, straight after a GET, an ADD or a
+! PUT of the same queue with no line between to set the field, is
+! pointed out: it looks for the value the buffer already holds.
+!
+!     ! #Possible bug: CustQ.Id is not set between the GET above and this GET - this GET looks for the value the buffer already holds, so it finds that row again, or an earlier one with the same value
+!
+! Finding the first row with the same value is sometimes meant, so this
+! is off unless asked for. FINAL, as lint-leak is. --group=lint-get-key-unset
+! ---------------------------------------------------------------------
+GROUP lint-get-key-unset, OFF, FINAL
+BUILTIN GetKeyUnset                                  ! get(CustQ, 1) then get(CustQ, CustQ.Id)
+ENDGROUP
+! ---------------------------------------------------------------------
+! A procedure that closes a FILE, or empties or disposes a QUEUE, that
+! it was given as a parameter is noted: the file or the queue is the
+! caller's, and the caller loses it too.
+!
+!     ! #Note: pFile is the caller's file - this CLOSE closes it for the caller too, and this procedure does not open it
+!
+! A procedure whose job is to close or empty what it is given does so on
+! purpose, so this is off unless asked for. FINAL, as lint-leak is.
+! --group=lint-close-parameter
+! ---------------------------------------------------------------------
+GROUP lint-close-parameter, OFF, FINAL
+BUILTIN CloseParameter                               ! close(pFile), pFile a FILE parameter
+ENDGROUP
+! ---------------------------------------------------------------------
+! A subscript that can be seen to run past the end of its array or
+! string, or before its start, is pointed out.
+!
+!     ! #Possible bug: Totals[13] is past the end of Totals - it is declared DIM(12)
+!     Totals[13] = 0
+!
+! An array declared DIM(12) has the elements 1 to 12, and a STRING(20)
+! the characters 1 to 20. Read: a subscript written as a number; the
+! counter of the LOOP the line stands in, when the loop's ends take it
+! out of range; and the counter straight after its LOOP, one step past
+! its last value. Any other subscript is never reported. Only the
+! comment is added; no code changes.
+!
+! FINAL, as lint-leak is. To turn it off: --nogroup=lint-index-range
+! ---------------------------------------------------------------------
+GROUP lint-index-range, FINAL
+BUILTIN IndexRange                                   ! Totals[13] on Totals LONG,DIM(12)
+ENDGROUP
+! ---------------------------------------------------------------------
+! Three more pairs, read as lint-pairs reads its four: PUSHBIND with
+! POPBIND, SETTARGET(x) with SETTARGET(), HOLD with RELEASE.
+!
+!     pushbind()
+!     bind('Total', Total)
+!     if Total > 100
+!       ! #Possible bug: popbind - the PUSHBIND above is still in force, and this RETURN leaves without POPBIND
+!       return
+!     end
+!     popbind()
+!
+! Nothing is said where the RETURN answers the failure of the read
+! after HOLD, or where something before the RETURN may have closed it:
+! a DO, a method, a procedure of the program.
+! Only the comment is added; no code changes.
+!
+! FINAL, as lint-leak is. To turn it off: --nogroup=lint-pairs-more
+! ---------------------------------------------------------------------
+GROUP lint-pairs-more, FINAL
+BUILTIN PossibleOpenPairMore                         ! PUSHBIND, SETTARGET or HOLD left by a RETURN
+ENDGROUP
+! ---------------------------------------------------------------------
+! A counted LOOP that holds a LOOP counting with the same name.
+!
+!     loop i = 1 to 3
+!       ! #Possible bug: i already counts the LOOP around this one - when this LOOP ends, i is past its own limit, and the outer loop goes on from there
+!       loop i = 1 to 2
+!
+! Nothing is said for loop i = i to ..., which goes on from the outer
+! count on purpose, or when RETURN, BREAK or EXIT follows the inner
+! loop. Only the comment is added; no code
+! changes.
+!
+! FINAL, as lint-leak is. To turn it off: --nogroup=lint-loop-counter
+! ---------------------------------------------------------------------
+GROUP lint-loop-counter, FINAL
+BUILTIN LoopCounterSet                               ! loop i = ... inside loop i = ...
+ENDGROUP
+! ---------------------------------------------------------------------
+! An SREAL tested with = or <> against a number with a fraction that
+! binary holds only nearly.
+!
+!     ! #Possible bug: Rate = 0.1 tests an SREAL for an exact fraction - it keeps about seven digits, and 0.1 is compared as a REAL, so the two differ even where 0.1 was stored in it. Compare round(Rate, 0.1) = 0.1 instead
+!     if Rate = 0.1
+!
+! A REAL is not said: it compares equal to the number it was worked
+! out to. A fraction binary holds exactly, such as 0.5, is never said.
+! Only the comment is added; no code changes.
+!
+! FINAL, as lint-leak is. To turn it off: --nogroup=lint-real-equal
+! ---------------------------------------------------------------------
+GROUP lint-real-equal, FINAL
+BUILTIN RealEquals                                   ! if Rate = 0.1, Rate an SREAL
+ENDGROUP
+! ---------------------------------------------------------------------
+! A time worked out as one reading of CLOCK() less another, in a
+! procedure that makes no allowance for midnight.
+!
+!     start = clock()
+!     do LongJob
+!     ! #Possible bug: clock() - start is below 0 when midnight comes between the two readings - CLOCK() counts hundredths of a second from midnight and starts again each day. Add 8640000 when the difference is below 0
+!     taken = clock() - start
+!
+! Nothing is said when the procedure holds 8640000 or calls TODAY().
+! Only the comment is added; no code changes.
+!
+! FINAL, as lint-leak is. To turn it off: --nogroup=lint-clock-midnight
+! ---------------------------------------------------------------------
+GROUP lint-clock-midnight, FINAL
+BUILTIN ClockMidnight                                ! clock() - start, nothing for midnight
+ENDGROUP
+! ---------------------------------------------------------------------
+! A file the procedure opens and then reads with NEXT or PREVIOUS,
+! with nothing in the procedure that says where to read from.
+!
+!     open(Orders)
+!     loop
+!       ! #Possible bug: next(Orders) has no SET before it - this procedure opens Orders and nothing in it says where to read from, so NEXT finds no record and posts error 33. Write SET(Orders) or a SET of one of its keys first
+!       next(Orders)
+!       if errorcode() then break.
+!     end
+!
+! Nothing is said when any SET or RESET in the procedure may name the
+! file or one of its keys, or when a call of the program's own comes
+! between the OPEN and the read. Only the comment
+! is added; no code changes.
+!
+! FINAL, as lint-leak is. To turn it off: --nogroup=lint-next-no-set
+! ---------------------------------------------------------------------
+GROUP lint-next-no-set, FINAL
+BUILTIN NextNoSet                                    ! open(Orders) then next(Orders) with no SET
 ENDGROUP

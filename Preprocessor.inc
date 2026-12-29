@@ -68,6 +68,7 @@ Out                 &StringTheory                                               
 Seen                &StringTheory                                                       ! |-delimited lowercased resolved paths already included (owned).
                                                                                         ! FILENAME keys only: ONCE is filename-wide per the LangRef, so a
                                                                                         ! sectioned include records the same key as a whole-file one.
+OnceSeen            &StringTheory                                                       ! |-delimited lowercased names as the INCLUDEs spell them: ONCE goes by these (owned)
 DepthErrReported    &StringTheory                                                       ! |-delimited paths already given a "nested too deep" error (owned) -
                                                                                         ! tracks error *reporting* only, separate
                                                                                         ! from Seen (which governs actual include-skip behaviour) - see the
@@ -76,6 +77,8 @@ DepthErrReported    &StringTheory                                               
 ErrText             &StringTheory                                                       ! accumulated preprocessor diagnostics (owned)
 ErrBase             LONG                                                                ! how much of ErrText Init recorded: Process rewinds to HERE, not to
                                                                                         ! zero, so a redirection file that never loaded is still reported
+MainMap             &LineMapQueue                                                       ! set after Init by a caller whose text is not the file line for line: record N = the line of the file
+                                                                                        ! that line N of the text is (not owned). NULL = the text is the file
 MainFile            STRING(256)                                                         ! base name of the main source (line-map label for top level)
 ProjDir             STRING(256)                                                         ! directory of the main source; '.' in the .RED resolves here
 RootDir             STRING(256)                                                         ! %ROOT% macro value
@@ -91,13 +94,20 @@ RedVer              LONG                                                        
 SeedDefines         &StringTheory                                                       ! the project flags (_Cnn_ from the .red version, plus --define=) - PPDefines is reset to this per file
 PPDefines           &StringTheory                                                       ! '|NAME=VALUE' compile-time equate registry (owned) -
                                                                                         ! fed by TrackEquate, read by EvalPPCondition
+ocU                 &StringTheory                                                       ! CheckOmitCompile's upper-cased copy of the line it is asked about (owned)
+eqU                 &StringTheory                                                       ! TrackEquate's upper-cased copy of the line it is asked about (owned)
+ItzOn               BYTE                                                                ! inside an ITEMIZE structure
+ItzKnown            BYTE                                                                !   ItzNext is known: the seed or the last value could be worked out
+ItzNext             LONG                                                                !   the value the next equate with none of its own takes
+ItzPre              STRING(64)                                                          !   what its equates' names start with, the colon included, or blank
 
 Construct           PROCEDURE()
 Destruct            PROCEDURE()
 ! pRootDir = Clarion install root (%ROOT%); pConfig = 'Debug'/'Release' (optional)
 Init                PROCEDURE(STRING pMainFilePath, STRING pRedFilePath, STRING pRootDir, STRING pConfig, <STRING pDefines>)
 SeedProjectFlags    PROCEDURE(STRING pRedFilePath, STRING pDefines)                     ! seed _Cnn_ from the .red version (cumulative) and the --define= flags into SeedDefines
-RedVersion          PROCEDURE(STRING pRedFilePath), LONG                                ! the version a .red FILE NAME implies: Clarion110.red -> 110, no digit run -> 0
+DefineWords         PROCEDURE(STRING pDefines), STRING                                  ! the --define= flags given a word that is no value, such as _MyFlag_=yes, or ''
+RedVersion          PROCEDURE(STRING pRedFilePath), LONG                                ! the version a .red FILE NAME implies: Clarion110.red -> 110, any other name -> 0
 ! Expand pMainSource into pExpandedOut and fill pLineMap. Returns the number of
 ! preprocessor errors encountered (0 = clean).
 Process             PROCEDURE(*StringTheory pMainSource, *StringTheory pExpandedOut, *LineMapQueue pLineMap), LONG, PROC
@@ -105,10 +115,11 @@ HadErrors           PROCEDURE(), BYTE
 GetErrors           PROCEDURE(), STRING
 
 ! ---- internals ----
-LoadRed             PROCEDURE(stringTheory pRedPath, LONG pDepth), PRIVATE
+LineAt              PROCEDURE(LONG pLine, LONG pDepth), LONG, PRIVATE                   ! line pLine of the text being walked, as a line of its file
+LoadRed             PROCEDURE(stringTheory pRedPath, LONG pDepth, <*STRING pSection>), PRIVATE
 ExpandMacros        PROCEDURE(stringTheory s), PRIVATE
 LoadedEmpty         PROCEDURE(StringTheory pSt, STRING pPath), BYTE, PRIVATE            ! a LoadFile that failed only because the file holds nothing: pSt emptied, 1
-ResolveFile         PROCEDURE(STRING pName, <STRING pFromDir>), STRING, PRIVATE         ! pFromDir = the INCLUDING file's directory, tried before ProjDir
+ResolveFile         PROCEDURE(STRING pName, <STRING pFromDir>), STRING                  ! pFromDir = the INCLUDING file's directory, tried before ProjDir
 MaskMatches         PROCEDURE(STRING pMask, STRING pBase), BYTE, PRIVATE
 ! These three take *StringTheory, as their definitions in Preprocessor.clw do.
 ! Native Clarion tolerates a by-value prototype against a by-reference
@@ -117,6 +128,7 @@ MaskMatches         PROCEDURE(STRING pMask, STRING pBase), BYTE, PRIVATE
 ! class.
 ProcessText         PROCEDURE(*StringTheory pSrc, STRING pFileLabel, LONG pDepth, LONG pLineOfs=0, <STRING pFileDir>), PRIVATE ! section includes carry their true start line
 ParseDirective      PROCEDURE(StringTheory pLine, *STRING pFile, *STRING pSection, *BYTE pOnce), BYTE, PRIVATE
+Unquote             PROCEDURE(*STRING pName), PRIVATE
 ExtractSection      PROCEDURE(*StringTheory pBody, STRING pSection, *StringTheory pResult, *LONG pStartLine), PRIVATE ! pStartLine = SECTION line index (0 = section not found)
 StripSections       PROCEDURE(*StringTheory pBody, *StringTheory pResult), PRIVATE
 CheckOmitCompile    PROCEDURE(StringTheory pTrimmed, StringTheory pTerm, *BYTE pSuppress, <*LONG pAfter>), BYTE, PRIVATE
@@ -130,8 +142,11 @@ IsSectionLine       PROCEDURE(StringTheory pTrimmed), BYTE, PRIVATE
                                     ! not a boundary
 EvalPPCondition     PROCEDURE(STRING pCond), BYTE, PRIVATE
 TrackEquate         PROCEDURE(StringTheory pTrimmed), PRIVATE
+EquateAgain         PROCEDURE(LONG pAt, STRING pEntry), PRIVATE
+ItemizeLine         PROCEDURE(StringTheory pUpper), PRIVATE                             ! pUpper opens or ends an ITEMIZE: ItzOn and the rest are set
+ConstValue          PROCEDURE(STRING pText, *BYTE pKnown, LONG pDepth=0), LONG, PRIVATE ! a number, a tracked equate, or a sum of them; pKnown = 0: not worked out
 EmitLine            PROCEDURE(STRING pLine, STRING pFileLabel, LONG pOrigLine), PRIVATE
-SeenKey             PROCEDURE(STRING pResolved), STRING, PRIVATE                        ! '|key|' lowercase lookup token
+SeenKey             PROCEDURE(STRING pResolved), STRING                                 ! '|key|' lowercase lookup token
 DirName             PROCEDURE(STRING pPath), STRING, PRIVATE
 ParentDir           PROCEDURE(STRING pDir), STRING, PRIVATE                             ! the directory ABOVE pDir, understanding the navigation spellings - NOT DirName
 BaseName            PROCEDURE(STRING pPath), STRING, PRIVATE

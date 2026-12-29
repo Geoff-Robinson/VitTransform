@@ -27,6 +27,8 @@ VitSymbols.Construct Procedure()
   self.mapProtos &= new MapProtoQType
   self.syms   &= new SymQType
   self.hidden &= new HideQType
+  self.blocks &= new CondBlkQType
+  self.sects &= new CondBlkQType
   self.incDecl &= new IncDeclQType
   self.incProtos &= new IncProtoQType
   self.types  &= new TypeDefQType
@@ -59,6 +61,14 @@ VitSymbols.Destruct Procedure()
   if not self.hidden &= NULL
     free(self.hidden)
     dispose(self.hidden)
+  end
+  if not self.blocks &= NULL
+    free(self.blocks)
+    dispose(self.blocks)
+  end
+  if not self.sects &= NULL
+    free(self.sects)
+    dispose(self.sects)
   end
   if not self.incDecl &= NULL
     free(self.incDecl)
@@ -94,6 +104,9 @@ t4         long,auto
 bdT0       long,auto          ! --timing
 t5         long,auto
 selfForm   byte,auto
+diN        long,auto
+diP        long,auto
+incU       string(260),auto
 w2         StringTheory
 isRef      byte
 isLike     byte
@@ -115,7 +128,6 @@ lvl        string(1),auto
 dotPos     long,auto          ! '.' position inside a Class.Method label token
 fldBare    byte               ! a PRE() structure: its fields are named bare, with no prefix
 fldDimAt   long               ! field capture: the block depth from which fields sit in a DIM'd structure
-fldOff     long               ! field capture: the block depth from which fields carry a nested PRE of their own
 fldExt     byte               ! field capture: the structure is declared EXTERNAL, DLL or EXPORT
 declLnk    byte               ! the declaration just read carries EXTERNAL, DLL or EXPORT (LinkedDecl)
 lastProc   long               ! the latest procedure scope - a local class's methods follow it
@@ -123,16 +135,25 @@ lastProc   long               ! the latest procedure scope - a local class's met
   bdT0 = clock()
   self.tk &= pTk
   free(self.scopes)
+  self.scmOn = 0
   free(self.mapProtos)
+  self.nProcType = 0
+  self.nColonProc = 0
+  self.nParamCand = 0
+  self.nBareParam = 0
+  if not self.pmQ &= NULL then free(self.pmQ) ; self.pmStamp = ''.                     ! the remembered prototype tokens are positions in the stream read last
   self.mapIncl = 0
+  self.modIncl = 0
+  self.modIncX = 0
+  self.incOwnX = 0
   free(self.syms)
   free(self.hidden)
   N = pTk.records()
   modScope  = self.AddScope(vs:scModule, 0, 1, '')
   dataScope = modScope
   self.isMember = 1
-  loop x = 1 to N                                                    ! the module statement: the first MEMBER or PROGRAM in the file
-    if self.TokIsEOL(x) or self.IsColOneLabel(x) then cycle.         !   a word in column 1 is a label, not the statement
+  loop x = 1 to N                                                   ! the module statement: the first MEMBER or PROGRAM in the file
+    if self.TokIsEOL(x) or self.IsColOneLabel(x) then cycle.        !   a word in column 1 is a label, not the statement
     case upper(self.TokText(x))
     of 'MEMBER'
       break
@@ -146,77 +167,76 @@ lastProc   long               ! the latest procedure scope - a local class's met
     x += 1
     if x > N then break.
     if self.TokIsEOL(x) then cycle.
+    if blockDepth <= 0 and ~self.tk.tokens.firstOnLine then cycle.                     ! outside a structure a line is read by its first token only, and TokIsEOL left this token in the buffer
 
-    if blockDepth > 0                                                ! inside GROUP/QUEUE/CLASS/MAP/... - skip whole block
-      if self.IsColOneLabel(x) or self.ColOneMethodDot(x)            ! resync: a procedure/method/routine is never inside a data
-        t2 = x + 1                                                   ! structure, so if we see one at column 1 the block's END was
-        if ~self.TokIsEOL(t2)                                        ! mis-levelled (e.g. a single-line 'g GROUP(t),AUTO.' whose
-          w2.setValue(upper(self.TokText(t2)))                       ! inline '.' terminator carries no '-' level) - recover here
+    if blockDepth > 0                                                                  ! inside GROUP/QUEUE/CLASS/MAP/... - skip whole block
+      if self.IsColOneLabel(x) or self.ColOneMethodDot(x)                              ! resync: a procedure/method/routine is never inside a data
+        t2 = x + 1                                                                     ! structure, so if we see one at column 1 the block's END was
+        if ~self.TokIsEOL(t2)                                                          ! mis-levelled (e.g. a single-line 'g GROUP(t),AUTO.' whose
+          w2.setValue(upper(self.TokText(t2)))                                         ! inline '.' terminator carries no '-' level) - recover here
           if (w2._DataEnd = 9 and w2.valuePtr[1 : 9] = 'PROCEDURE' or w2._DataEnd = 8 and w2.valuePtr[1 : 8] = 'FUNCTION') and (~protoBlock or self.ColOneMethodDot(x))
-            blockDepth = 0                                           ! a proc inside a DATA structure => the block's END was mis-levelled.
-                                                                     ! A DOTTED label (Class.Method) is never a prototype, so it resyncs
-                                                                     ! even inside a MAP/CLASS - as BuildTypeRegistry already does
+            blockDepth = 0                                                             ! a proc inside a DATA structure => the block's END was mis-levelled.
+                                                                                       ! A DOTTED label (Class.Method) is never a prototype, so it resyncs
+                                                                                       ! even inside a MAP/CLASS - as BuildTypeRegistry already does
           elsif w2._DataEnd = 7 and w2.valuePtr[1 : 7] = 'ROUTINE' or w2._DataEnd = 1 and w2.valuePtr[1] = '.'
-            blockDepth = 0                                           ! rather than blanking symbol resolution to the next stray '-'
-          end                                                        ! NB. inside a MAP/CLASS (protoBlock=1) a col-1 PROCEDURE/FUNCTION is a
-                                                                     ! legitimate PROTOTYPE, not a definition - do NOT break out of the block
+            blockDepth = 0                                                             ! rather than blanking symbol resolution to the next stray '-'
+          end                                                                          ! NB. inside a MAP/CLASS (protoBlock=1) a col-1 PROCEDURE/FUNCTION is a
+                                                                                       ! legitimate PROTOTYPE, not a definition - do NOT break out of the block
         end
       end
-      if ~blockDepth then fldPre = ''.                               ! resync fired (mis-levelled structure) - stop field capture
-      if ~blockDepth then fldBare = 0 ; fldDimAt = 0 ; fldOff = 0.
-      if blockDepth > 0                                              ! still in a block: count levels and skip
+      if ~blockDepth then fldPre = ''.                                                 ! resync fired (mis-levelled structure) - stop field capture
+      if ~blockDepth then fldBare = 0 ; fldDimAt = 0.
+      if blockDepth > 0                                                                ! still in a block: count levels and skip
         if mapBlock and self.MapProtoAt(x) then self.AddMapProto(upper(self.TokText(x)), self.MapProtoRetAt(x), x).
         if mapBlock and upper(self.TokText(x)) = 'INCLUDE'
           self.mapIncl = 1
+          do OwnInc
         end
-        if fldPre and self.IsColOneLabel(x)                          ! field typing: a PRE(p) structure publishes
-          t2 = x + 1                                                 ! every field as the single token p:name - register it
-          if ~self.TokIsEOL(t2)                                      ! as a typed symbol in the scope that owns the structure
-            if self.TokLevel(t2) = '+'                               ! nested structure opener: its fields keep the OUTER
-              t3 = t2 + 1                                            ! prefix (Clarion PRE spans the whole structure), but a
-              loop while ~self.TokIsEOL(t3)                          ! nested PRE of its own means composition - bail for the
-                if upper(self.TokText(t3)) = 'PRE' then fldPre = ''. ! rest of the block (conservative under-reach)
-                t3 += 1
-              end
+        if fldPre and self.IsColOneLabel(x)                                            ! field typing: a PRE(p) structure publishes
+          t2 = x + 1                                                                   ! every field as the single token p:name - register it
+          if ~self.TokIsEOL(t2)                                                        ! as a typed symbol in the scope that owns the structure
+            if self.TokLevel(t2) = '+'                                                 ! nested structure opener: its fields keep the OUTER prefix, a PRE of its own changes nothing
+              self.AddHidden(clip(fldPre) & ':' & upper(clip(self.TokText(x))), fldScope, vs:unknownType, x) ! its own label is a name of the prefix too
             else
               w2.setValue(upper(self.TokText(t2)))
               do ExtractDeclType
               if typeU._DataEnd
                 self.AddSym(clip(fldPre) & ':' & upper(clip(self.TokText(x))), fldScope, typeU.getValue(), isRef, isLike, x, 1, fldExt) ! clip! fldPre is a padded STRING - unclipped it bakes the
                                                                                                                                         !   padding into the symbol name and every lookup of it misses
-                if fldDimAt then do DimHeld.                         ! a field of a DIM'd structure is an array
+                if fldDimAt then do DimHeld.                                           ! a field of a DIM'd structure is an array
+              elsif upper(self.TokText(x)) <> 'INCLUDE'                                ! a type that is not read still declares the name; INCLUDE in column 1 is the directive
+                self.AddHidden(clip(fldPre) & ':' & upper(clip(self.TokText(x))), fldScope, vs:unknownType, x)
               end
             end
           end
         end
-        if fldBare and self.IsColOneLabel(x) then do BareField.      ! PRE(): fields named bare
-        if (fldPre or fldBare) and ~fldDimAt then do NestDim.        ! a nested DIM
+        if fldBare and self.IsColOneLabel(x) then do BareField.                        ! PRE(): fields named bare
+        if (fldPre or fldBare) and ~fldDimAt then do NestDim.                          ! a nested DIM
         lvl = self.TokLevel(x)
         if lvl = '+' then blockDepth += 1.
         if lvl = '-' then blockDepth -= 1.
-        if lvl = '-' and fldDimAt > blockDepth then fldDimAt = 0.    ! that DIM closed
-        if ~blockDepth then fldPre = ''.                             ! structure closed
+        if lvl = '-' and fldDimAt > blockDepth then fldDimAt = 0.                      ! that DIM closed
+        if ~blockDepth then fldPre = ''.                                               ! structure closed
         if ~blockDepth then mapBlock = 0.
         if ~blockDepth then fldBare = 0 ; fldDimAt = 0.
-        if lvl = '-' and fldOff > blockDepth then fldOff = 0.
         cycle
       end
     end
 
     get(self.tk.tokens, x)
     if errorcode() then break.
-    if ~self.tk.tokens.firstOnLine then cycle.                       ! classify each line by its first token only
+    if ~self.tk.tokens.firstOnLine then cycle.                                         ! classify each line by its first token only
 
-    if self.IsColOneLabel(x) or self.ColOneMethodDot(x)              ! ColOneMethodDot: a 'Class.Method' impl label is ONE token IsLabelTok rejects (the '.')
+    if self.IsColOneLabel(x) or self.ColOneMethodDot(x)                                ! ColOneMethodDot: a 'Class.Method' impl label is ONE token IsLabelTok rejects (the '.')
       ! ---- column-1 label line: procedure / method / routine / declaration ----
       t2 = x + 1
-      if self.TokIsEOL(t2) then cycle.                               ! bare label
+      if self.TokIsEOL(t2) then cycle.                                                 ! bare label
       w2.setValue(upper(self.TokText(t2)))
 
-      if w2._DataEnd = 1 and w2.valuePtr[1] = '.'                    ! Class.Method PROCEDURE
+      if w2._DataEnd = 1 and w2.valuePtr[1] = '.'                                      ! Class.Method PROCEDURE
         t3 = t2 + 1
         t4 = t3 + 1
-        if ~self.TokIsEOL(t4) and self.IsLabelTok(self.TokText(t3))  |
+        if ~self.TokIsEOL(t4) and self.IsLabelTok(self.TokText(t3))                    |
            and (upper(self.TokText(t4)) = 'PROCEDURE' or upper(self.TokText(t4)) = 'FUNCTION')
           curProc   = self.AddScope(vs:scMethod, modScope, x, upper(self.TokText(x)))
           curRout   = 0
@@ -232,8 +252,8 @@ lastProc   long               ! the latest procedure scope - a local class's met
       end
 
       if w2._DataEnd = 9 and w2.valuePtr[1 : 9] = 'PROCEDURE' or w2._DataEnd = 8 and w2.valuePtr[1 : 8] = 'FUNCTION'
-        dotPos = instring('.', self.TokText(x), 1, 1)                ! Class.Method as ONE column-1 label token (the '.' only splits in expression context)
-        if dotPos > 1                                                ! method implementation: receiver class = text before the '.'
+        dotPos = instring('.', self.TokText(x), 1, 1)                                  ! Class.Method as ONE column-1 label token (the '.' only splits in expression context)
+        if dotPos > 1                                                                  ! method implementation: receiver class = text before the '.'
           curProc = self.AddScope(vs:scMethod, modScope, x, upper(sub(clip(self.TokText(x)), 1, dotPos - 1)))
           self.AddSym('SELF', curProc, upper(sub(clip(self.TokText(x)), 1, dotPos - 1)), 1, 0, x)
         else
@@ -271,56 +291,29 @@ lastProc   long               ! the latest procedure scope - a local class's met
 
       if w2._DataEnd = 7 and w2.valuePtr[1 : 7] = 'ROUTINE'
         curRout   = self.AddScope(vs:scRoutine, curProc, x, '')
-        dataScope = 0                                                ! routine code unless a DATA section follows
+        dataScope = 0                                                                  ! routine code unless a DATA section follows
         cycle
       end
 
-      if self.TokLevel(t2) = '+'                                     ! labelled structure block (lbl QUEUE,TYPE / GROUP / CLASS ...)
+      if self.TokLevel(t2) = '+'                                                       ! labelled structure block (lbl QUEUE,TYPE / GROUP / CLASS ...)
         blockDepth = 1
         protoBlock = choose(w2._DataEnd = 5 and w2.valuePtr[1 : 5] = 'CLASS' or w2._DataEnd = 9 and w2.valuePtr[1 : 9] = 'INTERFACE' or | ! prototype-bearing? (see resync)
                             w2._DataEnd = 3 and w2.valuePtr[1 : 3] = 'MAP'   or w2._DataEnd = 6 and w2.valuePtr[1 : 6] = 'MODULE')
         mapBlock   = choose(w2._DataEnd = 3 and w2.valuePtr[1 : 3] = 'MAP' or w2._DataEnd = 6 and w2.valuePtr[1 : 6] = 'MODULE')
-        fldPre = ''                                                  ! field typing: capture PRE(p) so the
-        fldBare = 0 ; fldDimAt = 0 ; fldExt = 0
-        if ~protoBlock and dataScope                                 ! skip loop can publish p:name field symbols.
-          t3 = t2 + 1                                                ! A ,TYPE definition has no storage - skip it
-          loop while ~self.TokIsEOL(t3)                              ! (scan the whole attribute list: TYPE may
-            w2.setValue(upper(self.TokText(t3)))                     ! follow PRE)
-            if w2._DataEnd = 4 and w2.valuePtr[1 : 4] = 'TYPE'
-              fldPre = ''
-              fldBare = 0 ; fldDimAt = 0
-              break
-            elsif w2._DataEnd = 3 and w2.valuePtr[1 : 3] = 'PRE'
-              t4 = t3 + 1
-              t5 = t4 + 1
-              if ~self.TokIsEOL(t5) and self.TokText(t4) = '(' and self.IsLabelTok(self.TokText(t5))
-                fldPre = upper(self.TokText(t5))
-                fldScope = dataScope
-              elsif self.TokText(t5) = ')'
-                if self.TokText(t4) = '(' then fldBare = 1.
-                fldScope = dataScope
-              end
-            elsif w2._DataEnd = 3 and w2.valuePtr[1 : 3] = 'DIM'
-              fldDimAt = 1
-            elsif w2._DataEnd = 8 and w2.valuePtr[1 : 8] = 'EXTERNAL' or w2._DataEnd = 3 and w2.valuePtr[1 : 3] = 'DLL' or |
-                  w2._DataEnd = 6 and w2.valuePtr[1 : 6] = 'EXPORT'
-              fldExt = 1
-            end
-            t3 += 1
-          end
-        end
+        do ShutNames
+        if ~protoBlock and dataScope then do OpenNames.                                ! the skip loop publishes its fields
         if dataScope then do HideLabel.
-        x = t2                                                       ! t2's own '+' already counted
+        x = t2                                                                         ! t2's own '+' already counted
         cycle
       end
 
-      if dataScope                                                   ! ---- variable declaration ----
-        do ExtractDeclType                                           ! t2/w2 in -> isRef/isLike/typeU out
+      if dataScope                                                                     ! ---- variable declaration ----
+        do ExtractDeclType                                                             ! t2/w2 in -> isRef/isLike/typeU out
         if typeU._DataEnd
           do LinkedDecl
           self.AddSym(upper(self.TokText(x)), dataScope, typeU.getValue(), isRef, isLike, x, 0, declLnk)
         else
-          do HideUnread                                              ! declared, type not read
+          do HideUnread                                                                ! declared, type not read
         end
       end
       cycle
@@ -328,21 +321,25 @@ lastProc   long               ! the latest procedure scope - a local class's met
 
     ! ---- indented line start: region keywords ----
     w2.setValue(upper(self.TokText(x)))
-    if w2._DataEnd = 4 and w2.valuePtr[1 : 4] = 'CODE'
+    if w2._DataEnd = 4 and w2.valuePtr[1 : 4] = 'CODE' and self.tk.tokens.type = vt:reservedWord
       dataScope = 0
-      if ~curProc                                                    ! a PROGRAM's own CODE: a scope of its own,
-        curProc = self.AddScope(vs:scMain, modScope, x, '')          !   and its routines are its routines
+      if ~curProc                                                                      ! a PROGRAM's own CODE: a scope of its own,
+        curProc = self.AddScope(vs:scMain, modScope, x, '')                            !   and its routines are its routines
       end
-    elsif w2._DataEnd = 4 and w2.valuePtr[1 : 4] = 'DATA'
+    elsif w2._DataEnd = 4 and w2.valuePtr[1 : 4] = 'DATA' and self.tk.tokens.type = vt:reservedWord ! a variable may be named data
       if curRout then dataScope = curRout.
     elsif w2._DataEnd = 7 and w2.valuePtr[1 : 7] = 'INCLUDE'
       if dataScope and dataScope <> modScope then do MarkUnseen.
+      if dataScope and dataScope = modScope then do DataInc.
     elsif self.TokLevel(x) = '+'
-      if dataScope                                                   ! unlabelled structure in a data region (MAP, WINDOW ...)
+      if dataScope                                                                     ! unlabelled structure in a data region (MAP, WINDOW ...)
         blockDepth = 1
         protoBlock = choose(w2._DataEnd = 3 and w2.valuePtr[1 : 3] = 'MAP' or w2._DataEnd = 6 and w2.valuePtr[1 : 6] = 'MODULE' or | ! a local/module MAP holds col-1 proc
                             w2._DataEnd = 5 and w2.valuePtr[1 : 5] = 'CLASS' or w2._DataEnd = 9 and w2.valuePtr[1 : 9] = 'INTERFACE') ! prototypes (see resync above)
         mapBlock   = choose(w2._DataEnd = 3 and w2.valuePtr[1 : 3] = 'MAP' or w2._DataEnd = 6 and w2.valuePtr[1 : 6] = 'MODULE')
+        do ShutNames
+        t2 = x
+        if ~protoBlock and (dataScope <> modScope or self.isMember) then do OpenNames. ! its fields hide the names further out
       end
     end
   end
@@ -366,16 +363,20 @@ lastProc   long               ! the latest procedure scope - a local class's met
   !                   else against the updated files. Such a change is not detected and the
   !                   picture is not refreshed; the README's thorough-mode section
   !                   states the same limit in user terms.
-  self.regSorted = 0                                                 ! FindTypeDef's dedupe runs DURING the registry build - use the linear path until re-sorted
+  self.regSorted = 0                                                                   ! FindTypeDef's dedupe runs DURING the registry build - use the linear path until re-sorted
   if self.expTk &= NULL
     free(self.incDecl)
     free(self.incProtos)
     self.incRead = 0
+    self.incMiss = 0
+    self.incMissX = 0
+    self.incLost = self.incOwnX                                                        ! not read, a file of the program's own may hold a MAP: as one that was lost
+    self.incProcType = 0
     free(self.types)
     free(self.fields)
-    free(self.methods)                                               !
-    self.BuildTypeRegistry(pTk, 1)                                   ! the RAW in-file stream - pTk is what SetScopeEnds above just measured, so a field's token position and
-                                                                     !   a scope's startTok/endTok are indices into the SAME stream and the declaring scope can be recorded.
+    free(self.methods)                                                                 !
+    self.BuildTypeRegistry(pTk, 1)                                                     ! the RAW in-file stream - pTk is what SetScopeEnds above just measured, so a field's token position and
+                                                                                       !   a scope's startTok/endTok are indices into the SAME stream and the declaring scope can be recorded.
   else
     ! ---- INCLUDE EXPANSION IS ON, SO THE REGISTRY IS BUILT FROM TWO STREAMS ----
     ! The EXPANDED stream is the superset - the includes and this file - and it is the only
@@ -409,14 +410,14 @@ lastProc   long               ! the latest procedure scope - a local class's met
       free(self.incDecl)
       free(self.types)
       free(self.fields)
-      free(self.methods)                                             !
-      self.BuildTypeRegistry(self.expTk, 0)                          ! superset: contains the in-file structures too
+      free(self.methods)                                                               !
+      self.BuildTypeRegistry(self.expTk, 0)                                            ! superset: contains the in-file structures too
       sort(self.incDecl, +self.incDecl.nameU)
       self.ReadIncProtos()
       self.hdrBuilt = 1
     end
-    do DropRawRows                                                   ! last Build's raw rows: their positions have moved
-    self.BuildTypeRegistry(pTk, 1)                                   ! this file's own structures again, WITH their scopes
+    do DropRawRows                                                                     ! last Build's raw rows: their positions have moved
+    self.BuildTypeRegistry(pTk, 1)                                                     ! this file's own structures again, WITH their scopes
   end
   ! sort for keyed (binary) GETs: unsorted, FindSym would scan ALL symbols per
   ! lookup, up to 3x per typed candidate token - the dominant typed-matching cost.
@@ -424,18 +425,206 @@ lastProc   long               ! the latest procedure scope - a local class's met
   sort(self.hidden, +self.hidden.scopeId, +self.hidden.nameU)
   sort(self.types, +self.types.typeU)
   sort(self.fields, +self.fields.ownerU, +self.fields.nameU)
-  sort(self.methods, +self.methods.ownerU, +self.methods.nameU)      !
+  sort(self.methods, +self.methods.ownerU, +self.methods.nameU)                        !
   self.regSorted = 1
-  self.dirty = 0                                                     ! freshly built - cleared BEFORE the retype, whose FindTypeDef would otherwise build it again
+  self.dirty = 0                                                                       ! freshly built - cleared BEFORE the retype, whose FindTypeDef would otherwise build it again
   do StKinRetype
   do HiddenKinRetype
-  bdT0 = clock() - bdT0 ; if bdT0 < 0 then bdT0 += 8640000.          ! --timing, across midnight
+  if self.nProcType or self.incProcType then do ProcParamMark.
+  if self.nParamCand then do ParamMayMark.
+  if self.nBareParam then do BareParamMark.
+  bdT0 = clock() - bdT0 ; if bdT0 < 0 then bdT0 += 8640000.                            ! --timing, across midnight
   self.nBuild += 1 ; self.tBuild += bdT0
   return records(self.syms)
 
+! ---- a parameter whose type is a procedure prototype - `IdxFn PROCEDURE(),LONG,TYPE` in a MAP,
+!      then `Run PROCEDURE(IdxFn pFn)` - is a procedure, and its bare name calls it. Marked, so
+!      Lookup answers no type for it and no proof takes it for data (Unplaced). The prototypes
+!      asked are those of the include-expanded stream, when the includes are read, and those of
+!      this file's own MAPs. Run only for a file that has such a prototype ----
+ProcParamMark routine
+  data
+pz   long,auto
+pr   long,auto
+pnU  string(vs:maxName),auto
+  code
+  if self.incProcType
+    loop x = 1 to records(self.syms)
+      get(self.syms, x)
+      if errorcode() then break.
+      if self.syms.isLike or ~self.syms.typeU then cycle.
+      pnU = self.syms.typeU
+      self.incProtos.nameU = pnU
+      get(self.incProtos, self.incProtos.nameU)
+      if errorcode() then cycle.
+      pr = pointer(self.incProtos)
+      loop pz = pr to 1 by -1
+        get(self.incProtos, pz)
+        if errorcode() then break.
+        if self.incProtos.nameU <> pnU then break.
+        if self.incProtos.isType then self.syms.isProc = 1 ; break.
+      end
+      if ~self.syms.isProc
+        loop pz = pr + 1 to records(self.incProtos)
+          get(self.incProtos, pz)
+          if errorcode() then break.
+          if self.incProtos.nameU <> pnU then break.
+          if self.incProtos.isType then self.syms.isProc = 1 ; break.
+        end
+      end
+      if self.syms.isProc then put(self.syms).
+    end
+  end
+  if ~self.nProcType then exit.
+  loop pz = 1 to records(self.mapProtos)
+    get(self.mapProtos, pz)
+    if errorcode() then break.
+    if ~self.mapProtos.isType then cycle.
+    pnU = self.mapProtos.nameU
+    loop x = 1 to records(self.syms)
+      get(self.syms, x)
+      if errorcode() then break.
+      if self.syms.typeU <> pnU or self.syms.isLike or self.syms.isProc then cycle.
+      self.syms.isProc = 1
+      put(self.syms)
+    end
+  end
+
+! ---- a parameter passed by value whose type word is no Clarion type (ParseParams marked it 2):
+!      when the registry holds the word - a class, a queue, a group - or a declaration of it is
+!      visible from the header - an equate, a structure - it is data of that type. When nothing
+!      the run read declares the word, the parameter may be a procedure passed in, its prototype
+!      in the PROGRAM module's MAP or in an INCLUDE that was not read: marked 1, and Lookup says
+!      so (mayCall). A parameter by address is never one: a procedure is passed by its name alone ----
+ParamMayMark routine
+  data
+pmU  string(vs:maxName),auto
+pmT  long,auto
+pmR  long
+pmM  byte,auto
+  code
+  loop x = 1 to records(self.syms)
+    get(self.syms, x)
+    if errorcode() then break.
+    if self.syms.mayProc <> 2 then cycle.
+    pmU = self.syms.typeU
+    pmT = self.syms.declTok
+    pmM = 1
+    if self.syms.isProc or self.syms.isLike
+      pmM = 0
+    elsif self.FindTypeDef(pmU)
+      pmM = 0
+    else
+      self.visMode = 1
+      case self.Visible(pmU, pmT, pmR)
+      of vs:visSym orof vs:visHidden
+        pmM = 0
+      end
+    end
+    get(self.syms, x)
+    if errorcode() then break.
+    self.syms.mayProc = pmM
+    put(self.syms)
+  end
+
+! ---- a parameter written with no type word in its header - `Walk PROCEDURE(pIn, pFn)` - has its
+!      type in the procedure's prototype, and ParseParams filed it with its place in the header.
+!      The prototype is asked when it is one this run read: the one prototype of the name in a MAP
+!      of this file, or in a MAP of an INCLUDE that was read, or in the CLASS for a method. One of
+!      Clarion's own types there, a type passed by address, or a word the run can place - a class,
+!      a queue, a group, an equate - leaves the parameter data. A procedure
+!      type, a word nothing read declares, or no single prototype read: it may be a procedure
+!      passed in, whose bare name calls it. Marked, and Lookup says so (mayCall) ----
+BareParamMark routine
+  data
+bpSg  StringTheory
+bpU   string(vs:maxName),auto
+bpW   string(vs:maxName),auto
+bpT   long,auto
+bpN   long,auto
+bpD   long,auto
+bpK   long,auto
+bpL   long,auto
+bpZ   long,auto
+bpR   long
+bpA   byte,auto
+bpP   byte,auto
+bpM   byte,auto
+  code
+  loop x = 1 to records(self.hidden)
+    get(self.hidden, x)
+    if errorcode() then break.
+    if ~self.hidden.parN then cycle.
+    bpN = self.hidden.parN
+    bpD = self.hidden.declTok
+    bpZ = self.hidden.scopeId
+    bpM = 1
+    bpW = ''
+    bpA = 0
+    bpSg.free()
+    get(self.scopes, bpZ)
+    if ~errorcode()
+      bpU = upper(self.TokText(self.scopes.startTok))
+      bpL = len(clip(bpU))
+      bpK = bpSg.findByte(46,,, bpU) ! <dot>
+      if self.scopes.kind = vs:scProc and bpL
+        bpT = self.MapProtoTok(bpU)
+        if bpT
+          self.StreamSig(self.tk, bpT, bpSg)
+        elsif self.incRead and ~self.incMiss
+          if self.IncProtoCount(bpU) = 1 then bpSg.setValue(self.incProtos.sig,st:clip).
+        end
+      elsif self.scopes.kind = vs:scMethod and bpK > 1 and bpK < bpL
+        bpT = self.MethodProtoTok(self.scopes.selfClass, bpU[bpK + 1 : bpL])
+        if bpT
+          if self.expTk &= NULL
+            self.StreamSig(self.tk, bpT, bpSg)
+          else
+            self.StreamSig(self.expTk, bpT, bpSg)
+          end
+        end
+      end
+    end
+    if bpSg._DataEnd then bpW = self.SigParamWord(bpSg.getValue(), bpN, bpA).
+    if bpW
+      if bpA or self.PlainTypeWord(bpW)
+        bpM = 0
+      else
+        bpP = 0
+        loop bpZ = 1 to records(self.mapProtos)
+          get(self.mapProtos, bpZ)
+          if errorcode() then break.
+          if self.mapProtos.isType and self.mapProtos.nameU = bpW then bpP = 1 ; break.
+        end
+        if ~bpP and not self.incProtos &= NULL
+          loop bpZ = 1 to records(self.incProtos)
+            get(self.incProtos, bpZ)
+            if errorcode() then break.
+            if self.incProtos.isType and self.incProtos.nameU = bpW then bpP = 1 ; break.
+          end
+        end
+        if ~bpP
+          if self.FindTypeDef(bpW)
+            bpM = 0
+          else
+            self.visMode = 1
+            case self.Visible(bpW, bpD, bpR)
+            of vs:visSym orof vs:visHidden
+              bpM = 0
+            end
+          end
+        end
+      end
+    end
+    get(self.hidden, x)
+    if errorcode() then break.
+    self.hidden.mayProc = bpM
+    put(self.hidden)
+  end
+
 ! ---- an object of a class derived from StringTheory that overrides none of its methods - one
-!      that only adds methods of its own - is a StringTheory to every question asked of its type
-!      (ruled 30 Oct 2026), and a reference to one or a parameter of that class is a reference to a
+!      that only adds methods of its own - is a StringTheory to every question asked of its type,
+!      and a reference to one or a parameter of that class is a reference to a
 !      StringTheory or a StringTheory parameter. The rows are sorted by scope and name, not by type,
 !      so retyping one keeps the order.
 StKinRetype routine
@@ -532,9 +721,37 @@ HideLabel routine
 HideUnread routine
   if upper(self.TokText(x)) = 'INCLUDE'
     if dataScope <> modScope then do MarkUnseen.
+    if dataScope = modScope then do DataInc.
   else
     self.AddHidden(upper(self.TokText(x)), dataScope, vs:unknownType, x)
   end
+
+! ---- the INCLUDE at x is in the module's data: modIncl; and modIncX when the file it names is not StringTheory.inc,
+!      which is taken for the library's, as the class StringTheory is: another may hold a MAP of the program's own ----
+DataInc routine
+  self.modIncl = 1
+  if upper(self.TokText(x + 2)) = '''STRINGTHEORY.INC''' then exit.
+  diN = len(clip(self.TokText(x + 2)))
+  diP = instring('\STRINGTHEORY.INC''', upper(self.TokText(x + 2)), 1, 1)
+  if ~diP then diP = instring('/STRINGTHEORY.INC''', upper(self.TokText(x + 2)), 1, 1).
+  if diP and diP + 17 = diN then exit.
+  self.modIncX = 1
+  do OwnInc
+
+! ---- the INCLUDE at x may give the program its own Val, Size or Chr (incOwnX) unless the file it names, read with
+!      its folder dropped, is one of Clarion's own headers: the ABC library's AB*.INC, the files of names, the
+!      runtime's CWUTIL.INC, CWSYNCHC.INC and CWSYNCHM.INC, or StringTheory.inc. A name that is no literal counts ----
+OwnInc routine
+  incU = upper(self.TokText(x + 2))
+  diN = len(clip(incU))
+  if diN < 3 or incU[1] <> '''' or incU[diN] <> '''' then self.incOwnX = 1 ; exit.
+  diP = diN - 1
+  loop while diP > 1 and incU[diP] <> '\' and incU[diP] <> '/'
+    diP -= 1
+  end
+  if diP >= diN - 1 then self.incOwnX = 1 ; exit.
+  if self.ClarionHeader(incU[diP + 1 : diN - 1]) then exit.
+  self.incOwnX = 1
 
 ! ---- the data section INCLUDEs a file, which may declare any name this table never sees ----
 MarkUnseen routine
@@ -608,27 +825,70 @@ LinkedDecl routine
     t3 += 1
   end
 
+! ---- no structure whose fields are names is open ----
+ShutNames routine
+  fldPre = ''
+  fldBare = 0 ; fldDimAt = 0 ; fldExt = 0
+
+! ---- a structure opens in data: t2 is its word, x its label, or x = t2 when it has none. How are
+!      its fields named? With PRE(p) each is p:name. With PRE or PRE() a field is named bare; so is
+!      an equate of an ITEMIZE with no PRE, but with PRE or PRE() a labelled ITEMIZE is itself the
+!      prefix, label:name. A PRE on a structure inside another names nothing:
+!      only the outermost one counts. The whole attribute list is read, for a ,TYPE may follow the PRE: a
+!      type has no storage, and its fields are no names. A structure with no label, and an ITEMIZE
+!      with no PRE, are not read in the data of a program module: there is nothing further out that a name could hide ----
+OpenNames routine
+  data
+onItm  byte,auto
+onPre  byte
+  code
+  onItm    = choose(upper(self.TokText(t2)) = 'ITEMIZE')
+  fldScope = dataScope
+  t3 = t2 + 1
+  loop while ~self.TokIsEOL(t3)
+    case upper(self.TokText(t3))
+    of 'TYPE'
+      do ShutNames
+      exit
+    of 'PRE'
+      onPre = 1
+      if self.TokText(t3 + 1) = '('
+        if self.IsLabelTok(self.TokText(t3 + 2))
+          fldPre = upper(self.TokText(t3 + 2))
+          onPre = 2
+        elsif self.TokText(t3 + 2) <> ')'
+          onPre = 2
+        end
+      end
+    of 'DIM'
+      fldDimAt = 1
+    of 'EXTERNAL' orof 'DLL' orof 'EXPORT'
+      fldExt = 1
+    end
+    t3 += 1
+  end
+  case onPre
+  of 0
+    if onItm and (dataScope <> modScope or self.isMember) then fldBare = 1.
+  of 1
+    if onItm and t2 > x
+      fldPre = upper(self.TokText(x))
+    else
+      fldBare = 1
+    end
+  end
+
 ! ---- a field of a PRE() structure is named bare, with no prefix, so it is filed under its own
 !      label: a field all the same, which no pass offers as a candidate. Every bare label is
 !      filed, because each one hides a name of the same spelling declared further out: a field
 !      whose type is not read is filed as declared with no known type, and the label of a
 !      nested structure is filed as that structure, as HideLabel files one at the top. A nested
-!      structure with a PRE of its own names the fields inside it with that prefix, so none of
-!      them is filed bare; after its END the outer structure's fields are bare again. A nested
-!      PRE() keeps its fields bare. INCLUDE in column 1 is the directive ----
+!      structure's fields are bare too, whatever PRE it has of its own. INCLUDE in column 1 is the directive ----
 BareField routine
   t2 = x + 1
   if self.TokIsEOL(t2) then exit.
-  if fldOff and blockDepth >= fldOff then exit.
   if self.TokLevel(t2) = '+'
     self.AddHidden(upper(self.TokText(x)), fldScope, upper(self.TokText(x)), x)
-    t3 = t2 + 1
-    loop while ~self.TokIsEOL(t3)
-      if upper(self.TokText(t3)) = 'PRE'
-        if self.TokText(t3 + 1) <> '(' or self.TokText(t3 + 2) <> ')' then fldOff = blockDepth + 1.
-      end
-      t3 += 1
-    end
     exit
   end
   w2.setValue(upper(self.TokText(t2)))
@@ -694,9 +954,20 @@ nextAnyStart  long,auto
 ! keyword and a quoted terminator survive as tokens (a plain OMIT is trivia, no build has its
 ! code); each physical line is read whole, code and trivia alike, while a block is open; a line
 ! holding a block's terminator anywhere - in a comment, after a '|', in front of a comment -
-! ends that block and every block opened inside it, and the line itself is in the block. On the
-! directive's own line only the text after its closing ')' is searched. A block with no
-! terminator runs to the end of the file. Blocks nest, so a token is in a block, or in one
+! ends the outermost block whose terminator it holds, and the line itself is in that block. A
+! block opened inside it ends there too when its own terminator is on the line. Each other block
+! inside it runs on, as a new block outside the one that ended, from the next token to its own
+! terminator: measured, a build that compiles every open block ends them all on such a line,
+! while a build that leaves a block out reads nothing in it but its own terminator - and which
+! builds leave it out is not known here. Nothing in the text of a plain OMIT opens a block, and a
+! build that compiles every open block looks there only for the OMIT's own terminator, while a
+! build that leaves an open block out reads that block's terminator there too: a block whose
+! terminator stands in the text runs on from the next token, with each block inside it, as above.
+! On the directive's own line only
+! the text after its closing ')' is searched, and a block opened on a line is not ended by the
+! terminator of a block around it on that line: the build that compiles the outer block reads
+! the directive, and its block runs on to its own terminator.
+! A block with no terminator runs to the end of the file. A token is in a block, or in one
 ! inside it, exactly when it lies between the keyword and the first token after the block.
 ! ------------------------------------------------------------------------------------
 VitSymbols.MarkBlocks Procedure()
@@ -708,43 +979,55 @@ e     long,auto
 f     long,auto
 N     long,auto
 r     long,auto
-open  StringTheory ! the terminators of the blocks open so far, the innermost last
-kw    StringTheory ! the blkQ row of each one, line for line with open
-fr    StringTheory ! where on the line being read each one's search starts, 0 = not on this line
-ar    StringTheory ! the token of each one's closing ')' when it is on the directive's own line, else 0
+m     long,auto
+rk    long          ! a block runs on past the line that ended the block around it
+nb    long          ! how many blocks were open when the line being read began
+nOpen long          ! how many are open at this token: open.records(), set again wherever a block opens or closes
+open  StringTheory  ! the terminators of the blocks open so far, the innermost last
+kw    StringTheory  ! the blkQ row of each one, line for line with open
+fr    StringTheory  ! where on the line being read each one's search starts, 0 = not on this line
+ar    StringTheory  ! the token of each one's closing ')' when it is on the directive's own line, else 0
 sb    StringTheory
-ln    StringTheory ! the physical line read so far, trivia and code alike, while a block is open
-lt    StringTheory
-blkQ  QUEUE,PRE(mbk)
-kwTok   long
-endTok  long
-      END
+ln    StringTheory  ! the physical line read so far, trivia and code alike, while a block is open
+lt    StringTheory  ! a directive's terminator; in the trivia, a plain OMIT's being passed over
+blkQ  &CondBlkQType ! the blocks found, kept in self.blocks for BlockLeavesOut
   code
+  blkQ &= self.blocks
+  free(blkQ)
+  free(self.sects)
+  self.nSect = 0
   if self.tk &= NULL then return.
   N = self.tk.records()
   loop i = 1 to N
     get(self.tk.tokens, i)
     if errorcode() then break.
-    if open.records() and not self.tk.tokens.strBefore &= NULL
+    if nOpen and not self.tk.tokens.strBefore &= NULL
       sb.setValue(self.tk.tokens.strBefore)
       p = 1
+      lt.free()
       loop
-        e = sb.findByte(10, p)
+        e = sb.findByte(10, p)                             ! <line feed>
         if ~e then break.
-        if e > p then ln.append(sb.slice(p, e - 1)).
-        do LineEnds
+        if lt._DataEnd
+          do OmitText
+        else
+          if e > p then ln.append(sb.slice(p, e - 1)).
+          do LineEnds
+          if e > p then do PlainOmit.
+        end
         p = e + 1
-        if ~open.records() then break.
+        if ~nOpen then break.
       end
-      if open.records() and p <= sb._DataEnd then ln.append(sb.slice(p, sb._DataEnd)).
+      if nOpen and p <= sb._DataEnd and ~lt._DataEnd then ln.append(sb.slice(p, sb._DataEnd)).
+      lt.free()
       get(self.tk.tokens, i)
       if errorcode() then break.
     end
-    if open.records() and not self.tk.tokens.tok &= NULL
+    if nOpen and not self.tk.tokens.tok &= NULL
       if self.tk.tokens.tok = '<10>' then do LineEnds.
     end
     if self.tk.tokens.tok &= NULL then cycle.
-    if open.records() and self.tk.tokens.tok <> '<10>'
+    if nOpen and self.tk.tokens.tok <> '<10>'
       ln.append(self.tk.tokens.tok)
       loop k = 1 to ar.records()
         if ar.getLine(k) = i then fr.setLine(k, ln._DataEnd + 1).
@@ -752,6 +1035,12 @@ endTok  long
     end
     if size(self.tk.tokens.tok) <> 4 and size(self.tk.tokens.tok) <> 7 then cycle.
     case upper(self.tk.tokens.tok)
+    of 'SECTION'
+      if ~self.tk.tokens.firstOnLine or self.tk.GetTok(i + 1) <> '(' then cycle.
+      clear(self.sects)
+      self.sects.kwTok = i
+      add(self.sects)
+      self.nSect += 1
     of 'OMIT' orof 'COMPILE'
       if i > 1 and self.tk.GetTok(i - 1) = '.' then cycle. ! a method of that name
       if self.tk.GetTok(i + 1) <> '(' then cycle.
@@ -759,6 +1048,8 @@ endTok  long
       if lt._DataEnd < 3 or lt.valuePtr[1] <> '''' or lt.valuePtr[lt._DataEnd] <> '''' then cycle.
       lt.setValue(lt.valuePtr[2 : lt._DataEnd - 1])
       lt.replace('''''', '''')
+      lt.replace('<<<<', '<<')
+      lt.replace('{{{{', '{{')
       if ~lt._DataEnd then cycle.
       do CloseAt
       if ~open.records() then ln.free().
@@ -767,6 +1058,7 @@ endTok  long
       blkQ.endTok = N + 1
       add(blkQ)
       open.addLine(lt.getValue()) ; kw.addLine(records(blkQ)) ; fr.addLine(0) ; ar.addLine(e)
+      nOpen = open.records()
     end
   end
   if ~records(blkQ) then return.
@@ -802,7 +1094,7 @@ CloseAt routine
     get(self.tk.tokens, k)
     if errorcode() then break.
     if not self.tk.tokens.strBefore &= NULL
-      if sb.findByte(10, 1,, self.tk.tokens.strBefore) then break.
+      if sb.findByte(10, 1,, self.tk.tokens.strBefore) then break. ! <line feed>
     end
     if self.tk.tokens.tok &= NULL then cycle.
     case self.tk.tokens.tok
@@ -817,24 +1109,22 @@ CloseAt routine
   end
   get(self.tk.tokens, i)
 
-! ---- a physical line has been read: a terminator on it closes that block and every one inside
-!      it, and token i is the first token after them ----
+! ---- a physical line has been read: the outermost block open when it began whose terminator is
+!      on it ends here, with the blocks inside it that EndFrom ends, and token i is the first
+!      token after them. A block opened on the line is closed by its own terminator only, after
+!      its ')' ----
 LineEnds routine
-  loop k = open.records() to 1 by -1
+  loop k = open.records() to nb + 1 by -1     ! the blocks opened on this line
     f = fr.getLine(k)
     if f and ln.findChars(open.getLine(k), f)
-      loop while open.records() >= k
-        r = kw.getLine(kw.records())
-        get(blkQ, r)
-        if ~errorcode()
-          blkQ.endTok = i
-          put(blkQ)
-        end
-        open.deleteLine(open.records())
-        kw.deleteLine(kw.records())
-        fr.deleteLine(fr.records())
-        ar.deleteLine(ar.records())
-      end
+      j = open.records()
+      do CloseRun
+    end
+  end
+  loop k = 1 to nb                            ! the outermost block open when the line began whose terminator is on it
+    f = fr.getLine(k)
+    if f and ln.findChars(open.getLine(k), f)
+      do EndFrom
       break
     end
   end
@@ -842,9 +1132,146 @@ LineEnds routine
     fr.setLine(k, 1)
   end
   ln.free()
+  nb = open.records()
+  nOpen = nb
+
+! ---- the line ends block k, open when the line began, and each block inside it, open then too,
+!      whose own terminator is on the line. Each other one runs on from token i to its own
+!      terminator as a new block, outside k: a build that compiles it has ended it here, a build
+!      that leaves it out has not. A block opened on the line stays inside the ones that run on,
+!      so its row is moved after theirs ----
+EndFrom routine
+  rk = 0
+  loop m = k to nb
+    r = kw.getLine(m)
+    get(blkQ, r)
+    if ~errorcode()
+      blkQ.endTok = i
+      put(blkQ)
+    end
+    if m = k or ln.findChars(open.getLine(m))
+      kw.setLine(m, '0')
+    else
+      clear(blkQ)
+      blkQ.kwTok  = i - 1
+      blkQ.endTok = N + 1
+      add(blkQ)
+      kw.setLine(m, records(blkQ))
+      rk = 1
+    end
+  end
+  if rk
+    loop m = nb + 1 to open.records()
+      r = kw.getLine(m)
+      get(blkQ, r)
+      if errorcode() then cycle.
+      j = blkQ.kwTok
+      blkQ.kwTok  = 0
+      blkQ.endTok = 0
+      put(blkQ)
+      clear(blkQ)
+      blkQ.kwTok  = j
+      blkQ.endTok = N + 1
+      add(blkQ)
+      kw.setLine(m, records(blkQ))
+    end
+  end
+  loop m = nb to k by -1
+    if kw.getLine(m) = 0
+      open.deleteLine(m)
+      kw.deleteLine(m)
+      fr.deleteLine(m)
+      ar.deleteLine(m)
+    end
+  end
+
+! ---- the trivia line from p to the line feed at e begins a plain OMIT - the word, its '(', a
+!      quoted terminator and its ')' - whose terminator is not on the rest of the line: lt is set
+!      to that terminator, and the lines after it are passed over to the one that holds it ----
+PlainOmit routine
+  m = p
+  do OmitBlank
+  if m + 4 >= e then exit.
+  if upper(sb.valuePtr[m : m + 3]) <> 'OMIT' then exit.
+  m += 4
+  do OmitBlank
+  if m >= e or sb.valuePtr[m] <> '(' then exit.
+  m += 1
+  do OmitBlank
+  if m >= e or sb.valuePtr[m] <> '''' then exit.
+  loop
+    m += 1
+    if m >= e then lt.free() ; exit.
+    if sb.valuePtr[m] = ''''
+      if m + 1 < e and sb.valuePtr[m + 1] = ''''
+        m += 1
+      else
+        break
+      end
+    end
+    lt.append(sb.valuePtr[m])
+  end
+  m += 1
+  do OmitBlank
+  if m >= e or sb.valuePtr[m] <> ')' or ~lt._DataEnd
+    lt.free()
+    exit
+  end
+  if m + 1 < e
+    if sb.findChars(lt.getValue(), m + 1, e - 1) then lt.free().
+  end
+
+! ---- blanks and tabs from m, up to the line feed at e ----
+OmitBlank routine
+  loop while m < e and (sb.valuePtr[m] = ' ' or sb.valuePtr[m] = '<9>')
+    m += 1
+  end
+
+! ---- a line of a plain OMIT's text, from p to the line feed at e: a build that compiles every open
+!      block reads nothing in it but the OMIT's own terminator, and the line that holds it is the last
+!      one passed over. A build that leaves an open block out reads only that block's terminator, so
+!      when the line holds one, that block and each block inside it run on from token i, as EndFrom's
+!      do: each row ends at i and a new one, outside it, runs on to its own terminator ----
+OmitText routine
+  if e > p
+    loop k = 1 to open.records()
+      if ~sb.findChars(open.getLine(k), p, e - 1) then cycle.
+      loop m = k to open.records()
+        r = kw.getLine(m)
+        get(blkQ, r)
+        if ~errorcode()
+          blkQ.endTok = i
+          put(blkQ)
+        end
+        clear(blkQ)
+        blkQ.kwTok  = i - 1
+        blkQ.endTok = N + 1
+        add(blkQ)
+        kw.setLine(m, records(blkQ))
+      end
+      break
+    end
+    if sb.findChars(lt.getValue(), p, e - 1) then lt.free().
+  end
+
+! ---- the open blocks k to j end here, the innermost first ----
+CloseRun routine
+  loop while j >= k
+    r = kw.getLine(j)
+    get(blkQ, r)
+    if ~errorcode()
+      blkQ.endTok = i
+      put(blkQ)
+    end
+    open.deleteLine(j)
+    kw.deleteLine(j)
+    fr.deleteLine(j)
+    ar.deleteLine(j)
+    j -= 1
+  end
 
 ! ---- the innermost block that holds token p: f its keyword, e the first token after it; f = 0
-!      for none. A block opened inside another closes no later, so the last one opened wins ----
+!      for none. Of the blocks that hold p the last one opened is the innermost ----
 Inner routine
   f = 0
   loop k = records(blkQ) to 1 by -1
@@ -856,6 +1283,25 @@ Inner routine
       break
     end
   end
+
+! ------------------------------------------------------------------------------------
+! Can a build leave the token pTok out and still keep pRef? 1 = pTok is in a COMPILE or
+! conditional OMIT block that pRef is not in, so a test at pTok proves nothing at pRef. When
+! both are in the same block, or pTok is in a block that holds pRef's block, they are in every
+! build together and the answer is 0. Read from the blocks MarkBlocks found.
+! ------------------------------------------------------------------------------------
+VitSymbols.BlockLeavesOut Procedure(LONG pTok, LONG pRef)
+k long,auto
+  code
+  self.EnsureFresh()
+  loop k = 1 to records(self.blocks)
+    get(self.blocks, k)
+    if errorcode() then break.
+    if self.blocks.kwTok < pTok and pTok < self.blocks.endTok ! pTok is in this block
+      if pRef <= self.blocks.kwTok or pRef >= self.blocks.endTok then return 1.
+    end
+  end
+  return 0
 
 ! ------------------------------------------------------------------------------------
 ! ====================================================================================
@@ -905,6 +1351,8 @@ pOpt     byte,auto                !   ... and is defaulted ('=') or omittable ('
 pAng     byte,auto                !   ... and we are inside its angle brackets
 vdep     long,auto                ! paren depth over that scan (NAME('x'),VIRTUAL)
 dimB     byte,auto                ! this structure is an array: DIM on its opener, or on one it sits in
+inImpl   byte                     ! a procedure, method or routine has begun: what is declared now is its own
+inCd     byte                     ! the line is in code, where a label in column 1 declares nothing
 saveTk   &VitTokenize             ! BuildTypeRegistry may run on the include-EXPANDED tokenizer; restore self.tk (Lookup needs the raw stream) after
 OwnerStackQ QUEUE,PRE(osq)
 ownerU     STRING(vs:maxName)
@@ -936,9 +1384,7 @@ dimmed     BYTE                   ! the owner, or a structure it sits in, carrie
   loop
     x += 1
     if x > N then break.
-    if self.TokIsEOL(x) then cycle.
-    get(self.tk.tokens, x)
-    if errorcode() then break.
+    if self.TokIsEOL(x) then cycle.                                                ! and it left token x in the buffer
     if self.tk.tokens.firstOnLine and self.ColOneMethodDot(x)                      ! a col-1 DOTTED label (Class.Method impl)
       if depth or records(OwnerStackQ)                                             !   can never sit inside a structure - resync,
         if self.traceReg                                                           !   exactly like col-1 CLASS / ,TYPE. This closes
@@ -948,7 +1394,9 @@ dimmed     BYTE                   ! the owner, or a structure it sits in, carrie
         free(OwnerStackQ)                                                          !   MODULE-attribute phantom). Bare PROCEDURE labels
       end                                                                          !   are NOT safe (b0b: col-1 prototypes) - dotted only.
     end
-    if self.tk.tokens.firstOnLine and self.IsColOneLabel(x)
+    get(self.tk.tokens, x)
+    if self.tk.tokens.firstOnLine then do CodeState.
+    if self.tk.tokens.firstOnLine and ~inCd and self.IsColOneLabel(x)
       t2 = x + 1
       if ~self.TokIsEOL(t2)
         kindB = 0
@@ -1005,6 +1453,7 @@ dimmed     BYTE                   ! the owner, or a structure it sits in, carrie
           if ~curOwner                                                             ! top level: a named type / class / instance variable
             self.AddTypeDef(upper(self.TokText(x)), kindB, parentU)
             do OpenerInst
+            if kindB = vs:tkOther then do OpenerWord.
             if self.traceReg                                                       !
               self.regTrace.append('TYPE tok ' & x & ' ' & clip(self.TokText(x)) & ' kind ' & kindB & ' depth ' & depth & '<13,10>')
             end
@@ -1024,6 +1473,8 @@ dimmed     BYTE                   ! the owner, or a structure it sits in, carrie
             end
             do DeclScopeAt
             self.AddTypeField(curOwner, upper(self.TokText(x)), fldTypeU, 0, 0, dclScope, dclTok)
+            self.fields.dimOn = dimB
+            put(self.fields)
             clear(OwnerStackQ)
             osq:ownerU = fldTypeU
           end
@@ -1055,9 +1506,9 @@ dimmed     BYTE                   ! the owner, or a structure it sits in, carrie
                   mdx += 1
                   if self.TokIsEOL(mdx) then mdepth = -1 ; break.                  ! EOS before ')' - malformed, no return
                   case self.TokText(mdx)
-                  of '('
+                  of '(' orof '['
                     mdepth += 1
-                  of ')'
+                  of ')' orof ']'
                     mdepth -= 1
                     if ~mdepth then break.
                   end
@@ -1138,7 +1589,7 @@ dimmed     BYTE                   ! the owner, or a structure it sits in, carrie
                     vdep += 1                                                      !   as legal as ,VIRTUAL. Paren-depth guarded
                   of ')'                                                           !   so a NAME('VIRTUAL') interior cannot count
                     vdep -= 1                                                      !   (a quoted token carries its quotes anyway).
-                  of 'VIRTUAL'
+                  of 'VIRTUAL' orof 'DERIVED'                                      ! DERIVED alone is virtual too
                     if ~vdep then virtB = 1 ; break.
                   end
                   vdx += 1
@@ -1164,16 +1615,19 @@ dimmed     BYTE                   ! the owner, or a structure it sits in, carrie
               elsif upper(self.TokText(t2)) = 'LIKE'
                 t3 = t2 + 1 ; t4 = t3 + 1
                 if ~self.TokIsEOL(t4) and self.TokText(t3) = '(' and self.IsLabelTok(self.TokText(t4))
-                  isLikeB = 1 ; fldTypeU = upper(self.TokText(t4))
+                  if self.TokText(t4 + 1) = ')' then isLikeB = 1 ; fldTypeU = upper(self.TokText(t4)).
                 end
               elsif self.IsLabelTok(self.TokText(t2))
                 fldTypeU = upper(self.TokText(t2))
               end
+              ! a type that is not read still declares the field: no other declaration of the name answers for it
+              if ~fldTypeU and upper(self.TokText(x)) <> 'INCLUDE' then fldTypeU = vs:unknownType.
               if fldTypeU
                 do DeclScopeAt
                 self.AddTypeField(curOwner, upper(self.TokText(x)), fldTypeU, isRefB, isLikeB, dclScope, dclTok)
                 self.fields.noDim = choose(~isLikeB and self.DimOnLine(x) = 0)
                 if osq:dimmed then self.fields.noDim = 0.
+                self.fields.dimOn = choose(osq:dimmed or self.DimOnLine(x) <> 0)
                 put(self.fields)
               end
             end
@@ -1260,14 +1714,42 @@ ParentRow routine
   do DeclScopeAt
   self.AddTypeField(osq:ownerU, '$PARENT', parentU, 0, 0, dclScope, dclTok)
 
+! ---- the line that starts at token x: is it in code, where a label in column 1 is a place to go to and declares
+!      nothing? Code runs from CODE to the next procedure or method; a routine is code but for its own DATA.
+!      The buffer is left on x ----
+CodeState routine
+  if self.IsColOneLabel(x) or self.ColOneMethodDot(x)
+    case upper(self.TokText(x + 1))
+    of 'PROCEDURE' orof 'FUNCTION'
+      inCd = 0
+    of 'ROUTINE'
+      inCd = 1
+      inImpl = 1
+    end
+  elsif ~records(OwnerStackQ) and ~inlist(upper(self.TokText(x + 1)), '(', ',', 'PROCEDURE', 'FUNCTION')
+    case upper(self.TokText(x))
+    of 'CODE'
+      if self.tk.tokens.type = vt:reservedWord then inCd = 1. ! a variable may be named code, or data
+    of 'DATA'
+      if self.tk.tokens.type = vt:reservedWord then inCd = 0.
+    end
+  end
+  get(self.tk.tokens, x)
+
 ! ---- a name declared outside every structure, read from the include-expanded stream, filed with
 !      the type it is declared with: an ASSUME line never answers for a name the run has read a
 !      declaration of (VitMatch.AssumeOf). A procedure or routine label declares no data, and an
-!      EQUATE names a constant, never an object - the bulk of a large header, so it is left out ----
+!      EQUATE names a constant, never an object - the bulk of a large header, so it is left out. A declaration
+!      after a PROCEDURE, FUNCTION or ROUTINE label outside every structure is that one's own data: local ----
 IncDeclRow routine
   fldTypeU = ''
   case upper(self.TokText(t2))
-  of 'PROCEDURE' orof 'FUNCTION' orof 'ROUTINE' orof 'EQUATE'
+  of 'PROCEDURE' orof 'FUNCTION' orof 'ROUTINE'
+    if ~depth then inImpl = 1.
+    exit
+  of 'EQUATE'
+    exit
+  of '('      orof ',' ! a prototype in a MAP, written with no PROCEDURE word
     exit
   of '&'
     t3 = t2 + 1
@@ -1281,6 +1763,7 @@ IncDeclRow routine
   clear(self.incDecl)
   self.incDecl.nameU = upper(self.TokText(x))
   self.incDecl.typeU = fldTypeU
+  self.incDecl.isLoc = inImpl
   add(self.incDecl)
 
 ! ---- a top-level structure with no TYPE attribute declares an INSTANCE, whose type is its own
@@ -1308,6 +1791,27 @@ oiR  long,auto
   get(self.types, oiR)
   if errorcode() then exit.
   self.types.isInst = 1
+  put(self.types)
+
+! ---- the word that opens a top-level structure that is no GROUP, QUEUE, CLASS or RECORD - FILE,
+!      WINDOW, VIEW, REPORT ... - is kept with its name, so a check can tell a file from a window
+!      by a declaration an INCLUDE brought in. A name opened with two different words keeps neither ----
+OpenerWord routine
+  data
+owR  long,auto
+  code
+  owR = self.FindTypeDef(upper(self.TokText(x)))
+  if ~owR then exit.
+  get(self.types, owR)
+  if errorcode() then exit.
+  if self.types.kind <> vs:tkOther then exit.
+  if ~self.types.openU
+    self.types.openU = upper(self.TokText(t2))
+  elsif self.types.openU <> upper(self.TokText(t2))
+    self.types.openU = vs:unknownType
+  else
+    exit
+  end
   put(self.types)
 
 ! ------------------------------------------------------------------------------------
@@ -1357,8 +1861,8 @@ VitSymbols.AddTypeField Procedure(STRING pOwnerU, STRING pNameU, STRING pTypeU, 
 ! is more than one (an overload: which body a call binds is not knowable from the name).
 ! A VIRTUAL method IS answered, and that is a deliberate asymmetry. Plain VIRTUAL does not
 ! force a derived prototype to match - DERIVED is what does that - so a derived class could in
-! principle overload the slot by value. But the only caller of this asks whether a slot may be
-! WRITTEN, and the two wrong answers do not cost the same: answering when we should not leaves
+! principle overload the slot by value. But AutoCheck, which reads the same rows through MethodProtoUp,
+! asks whether a slot may be WRITTEN, and the two wrong answers do not cost the same: answering when we should not leaves
 ! an author's declaration alone, which is harmless, while refusing lets a wrong REMOVE through,
 ! which is the defect this exists to stop. A visible prototype is evidence; an absent one is
 ! not, which is why silence still answers nothing.
@@ -1399,6 +1903,79 @@ expOn byte,auto
   return tk
 
 ! ------------------------------------------------------------------------------------
+! The prototype a call of pOwnerU's method pNameU binds, as a token: the one in the class
+! itself when the class declares the method, else the one in the nearest parent that does -
+! a class inherits its parents' methods, and their prototypes say how each slot is passed.
+! pFromParent = 1 starts at the parent, which is what a call through PARENT binds. Zero when
+! no class of the chain declares the name, when the nearest one that does declares it more
+! than once (an overload), or when a parent on the way cannot be told. A parent of that class
+! that declares the name with other parameters is an overload too: a call may bind it.
+! ------------------------------------------------------------------------------------
+VitSymbols.MethodProtoUp Procedure(STRING pOwnerU, STRING pNameU, BYTE pFromParent=0)
+tk  long,auto
+  code
+  tk = self.MethodProtoUpRaw(pOwnerU, pNameU, pFromParent)
+  return choose(tk > 0, tk, 0)
+
+! 1 when the nearest class of pOwnerU's chain that declares pNameU declares it more than once, or a parent of it
+! declares it with other parameters (MethodChainOver), so which prototype a call binds cannot be told from the name.
+VitSymbols.MethodOverUp Procedure(STRING pOwnerU, STRING pNameU, BYTE pFromParent=0)
+  code
+  return choose(self.MethodProtoUpRaw(pOwnerU, pNameU, pFromParent) = -1)
+
+VitSymbols.MethodProtoUpRaw Procedure(STRING pOwnerU, STRING pNameU, BYTE pFromParent)
+  code
+  self.EnsureFresh()
+  if self.pmQ &= NULL then return self.MethodProtoUpWork(pOwnerU, pNameU, pFromParent).
+  self.PmCheck()
+  self.pmQ.key = 'U' & pFromParent & ' ' & clip(upper(pOwnerU)) & '.' & upper(pNameU)
+  get(self.pmQ, self.pmQ.key)
+  if ~errorcode() then return self.pmQ.tok.
+  self.pmQ.key = 'U' & pFromParent & ' ' & clip(upper(pOwnerU)) & '.' & upper(pNameU)
+  self.pmQ.tok = self.MethodProtoUpWork(pOwnerU, pNameU, pFromParent)
+  add(self.pmQ, self.pmQ.key)
+  return self.pmQ.tok
+
+VitSymbols.MethodProtoUpWork Procedure(STRING pOwnerU, STRING pNameU, BYTE pFromParent)
+z     long,auto
+td    long,auto
+hit   long,auto
+tk    long,auto
+hops  long,auto
+expOn byte,auto
+curO  string(vs:maxName),auto
+nU    string(vs:maxName),auto
+  code
+  self.EnsureFresh()
+  if self.methods &= NULL then return 0.
+  expOn = choose(not self.expTk &= NULL)
+  curO = upper(pOwnerU)
+  nU   = upper(pNameU)
+  if ~curO or ~nU then return 0.
+  loop hops = 1 to 32                                 ! inheritance cycle cap, as MethodIsVirtual
+    if hops > 1 or ~pFromParent
+      hit = 0 ; tk = 0
+      loop z = 1 to records(self.methods)
+        get(self.methods, z)
+        if errorcode() then break.
+        if expOn and self.methods.fromRaw then cycle. ! with the includes read every class is in the expanded rows once, and the raw rows are this file's again
+        if self.methods.ownerU <> curO or self.methods.nameU <> nU then cycle.
+        hit += 1
+        tk = self.methods.tok
+      end
+      if hit = 1 then return choose(self.MethodChainOver(curO, nU, tk) = 0, tk, -1).
+      if hit then return -1.                          ! declared here more than once: which one a call binds is not known
+    end
+    td = self.FindTypeDef(curO)                       ! not declared here - the parent
+    if ~td then return 0.
+    get(self.types, td)
+    if errorcode() then return 0.
+    if ~self.types.parentU or self.types.parentU = vs:unknownType then return 0.
+    curO = self.types.parentU
+  end
+  return 0
+
+! ------------------------------------------------------------------------------------
 ! record a method prototype's return class. NO dedupe - overloads add one row each
 ! (a keyed GET lands on an arbitrary row of the run; fine while overloads agree on the
 ! return class, which they must in Clarion anyway).
@@ -1433,6 +2010,8 @@ tU  string(vs:maxName),auto
   get(self.tk.tokens, pIx)
   if errorcode() then return 0.
   if ~self.tk.tokens.firstOnLine then return 0.
+  ! a row after a continuation bar opens no prototype: a line begins after a line-break token
+  if ~self.TokIsEOL(pIx - 1) then return 0.
   tU = upper(self.TokText(pIx))
   if ~tU or ~self.IsLabelTok(tU) then return 0.
   if instring(' ' & clip(tU) & ' ', ' MODULE END INCLUDE OMIT COMPILE SECTION PRAGMA ', 1, 1) then return 0.
@@ -1454,9 +2033,11 @@ tU  string(vs:maxName),auto
 ! same words (ProtoSig). Zero when an include in such a block could not be read, and zero
 ! whenever the includes were not read and a MAP or MODULE of this file INCLUDEs a file: one
 ! prototype seen here does not then make it the only one.
+! The answer is a position in the token stream, so the table is brought up to date first.
 ! ------------------------------------------------------------------------------------
 VitSymbols.MapProtoTok Procedure(STRING pNameU)
   code
+  self.EnsureFresh()
   if self.pmQ &= NULL then return self.MapProtoTokWork(pNameU).
   self.PmCheck()
   self.pmQ.key = 'M ' & upper(pNameU)
@@ -1471,7 +2052,8 @@ VitSymbols.MapProtoTok Procedure(STRING pNameU)
 ! MapProtoTok and MethodProtoTok remember their answers in pmQ, by name. The answer depends only
 ! on the prototype tables and the include state, so the memo is dropped when any of them changes:
 ! a symbol rebuild, a row added to either table, the include flags, the expanded stream switched
-! on or off, or the token count.
+! on or off, or the token count. Build drops it itself as well, so no answer outlives the file
+! it was read from.
 !===============================================================================================
 VitSymbols.PmCheck Procedure()
 st  string(80),auto
@@ -1506,15 +2088,69 @@ z  long,auto
   end
   return 0
 
+! ------------------------------------------------------------------------------------
+! The type word of the first parameter of every prototype of pNameU this table holds, added to pOut in upper case,
+! each with a blank after it: `STRINGTHEORY LONG ` for two prototypes. Those of the MAPs of this file are read from
+! its own tokens, and with the includes read those of the include-expanded stream too, so one may be there twice. A
+! prototype with no parameter adds nothing, nor does one that carries TYPE, which is no procedure.
+! ------------------------------------------------------------------------------------
+VitSymbols.ProtoFirsts Procedure(STRING pNameU, StringTheory pOut)
+z   long,auto
+k   long,auto
+kA  long,auto
+kZ  long,auto
+ad  byte
+nU  string(vs:maxName),auto
+w   string(vs:maxName),auto
+sg  StringTheory
+  code
+  self.EnsureFresh()
+  nU = upper(pNameU)
+  if not self.mapProtos &= NULL
+    loop z = 1 to records(self.mapProtos)
+      get(self.mapProtos, z)
+      if errorcode() then break.
+      if self.mapProtos.nameU <> nU then cycle.
+      kA = self.mapProtos.tokA
+      kZ = self.mapProtos.tokZ
+      loop k = kA to kZ
+        if upper(self.TokText(k)) <> nU then cycle.
+        if ~self.MapProtoAt(k) or self.ProtoIsType(k) then cycle.
+        self.StreamSig(self.tk, k, sg)
+        if ~sg._DataEnd then cycle.
+        w = self.SigParamWord(sg.getValue(), 1, ad)
+        if w then pOut.append(clip(w) & ' ').
+      end
+      break
+    end
+  end
+  if ~self.IncProtoCount(nU) then return.
+  loop z = pointer(self.incProtos) to 1 by -1 ! rows of one name are neighbours
+    get(self.incProtos, z)
+    if errorcode() or self.incProtos.nameU <> nU then break.
+  end
+  loop z = z + 1 to records(self.incProtos)
+    get(self.incProtos, z)
+    if errorcode() or self.incProtos.nameU <> nU then break.
+    if self.incProtos.isType then cycle.
+    w = self.SigParamWord(self.incProtos.sig, 1, ad)
+    if w then pOut.append(clip(w) & ' ').
+  end
+
 VitSymbols.AddMapProto Procedure(STRING pNameU, STRING pRetU, LONG pTok)
-z  long,auto
+z   long,auto
+ty  byte,auto
   code
   if self.mapProtos &= NULL then return.
+  ty = self.ProtoIsType(pTok)
+  if ty then self.nProcType += 1.
   loop z = 1 to records(self.mapProtos)
     get(self.mapProtos, z)
     if errorcode() then break.
     if self.mapProtos.nameU = upper(pNameU)
       self.mapProtos.n += 1
+      if ty then self.mapProtos.isType = 1.
+      self.mapProtos.tokZ = pTok
       self.mapProtos.tok = 0                                                ! a second prototype of the name: which one a call binds is not knowable here
       if self.mapProtos.retU <> upper(pRetU) then self.mapProtos.retU = ''. ! two prototypes that disagree: no return type is claimed
       put(self.mapProtos)
@@ -1525,7 +2161,10 @@ z  long,auto
   self.mapProtos.nameU = upper(pNameU)
   self.mapProtos.n     = 1
   self.mapProtos.tok   = pTok
+  self.mapProtos.tokA  = pTok
+  self.mapProtos.tokZ  = pTok
   self.mapProtos.retU  = upper(pRetU)
+  self.mapProtos.isType = ty
   add(self.mapProtos)
 
 ! ------------------------------------------------------------------------------------
@@ -1599,7 +2238,6 @@ known byte
 ! ------------------------------------------------------------------------------------
 VitSymbols.ProcReturnRead Procedure(LONG pTokPos, *BYTE pIsRef, *BYTE pKnown)
 sid   long,auto
-s     long,auto
 x     long,auto
 dp    long,auto
 z     long,auto
@@ -1613,11 +2251,8 @@ expOn byte,auto
   self.EnsureFresh()
   sid = self.ScopeContaining(pTokPos, vs:scProc, vs:scMethod)
   if ~sid then return ''.
-  loop s = 1 to records(self.scopes)
-    get(self.scopes, s)
-    if self.scopes.scopeId = sid then break.
-  end
-  if self.scopes.scopeId <> sid then return ''.
+  get(self.scopes, sid)                                                     ! a scope's id is its row number
+  if errorcode() or self.scopes.scopeId <> sid then return ''.
   x = self.scopes.startTok
   if self.scopes.kind = vs:scProc
     z = self.MapProtoTok(upper(self.TokText(x)))                            ! a MAP prototype of this file, and only one
@@ -1675,14 +2310,18 @@ z  long,auto
 ! The type the include-expanded stream declares pNameU with, outside every structure: '' when
 ! it declares no such name, vs:unknownType when a declaration of it cannot be read or two of
 ! them disagree. A class built on StringTheory that overrides none of its methods answers
-! STRINGTHEORY, as an object of it declared in this file does (StKinRetype).
+! STRINGTHEORY, as an object of it declared in this file does (StKinRetype). incDeclLoc is set to 1 when
+! every declaration of it found comes after a procedure, method or routine began - each one's own data.
+! With pOuter those are passed over: only the declarations every procedure sees answer.
 ! ------------------------------------------------------------------------------------
-VitSymbols.IncDeclType Procedure(STRING pNameU)
+VitSymbols.IncDeclType Procedure(STRING pNameU, BYTE pOuter=0)
 k   long,auto
 r   long,auto
 nU  string(vs:maxName),auto
 tU  string(vs:maxName),auto
+lo  byte,auto
   code
+  self.incDeclLoc = 0
   if self.incDecl &= NULL then return ''.
   nU = upper(pNameU)
   self.incDecl.nameU = nU
@@ -1690,19 +2329,53 @@ tU  string(vs:maxName),auto
   if errorcode() then return ''.
   r  = pointer(self.incDecl)
   tU = self.incDecl.typeU
+  lo = self.incDecl.isLoc
+  if lo and pOuter then tU = ''.
   loop k = r - 1 to 1 by -1
     get(self.incDecl, k)
     if errorcode() or self.incDecl.nameU <> nU then break.
+    if self.incDecl.isLoc and pOuter then cycle.
+    if ~self.incDecl.isLoc then lo = 0.
+    if ~tU then tU = self.incDecl.typeU.
     if self.incDecl.typeU <> tU then return vs:unknownType.
   end
   loop k = r + 1 to records(self.incDecl)
     get(self.incDecl, k)
     if errorcode() or self.incDecl.nameU <> nU then break.
+    if self.incDecl.isLoc and pOuter then cycle.
+    if ~self.incDecl.isLoc then lo = 0.
+    if ~tU then tU = self.incDecl.typeU.
     if self.incDecl.typeU <> tU then return vs:unknownType.
   end
+  self.incDeclLoc = lo
+  if ~tU then return ''.
   if tU = vs:unknownType then return vs:unknownType.
   if self.PureStKin(tU) then return 'STRINGTHEORY'.
   return clip(tU)
+
+! ------------------------------------------------------------------------------------
+! May a name used at pTokPos be a local that a file INCLUDEd in the data around it declares? 1 when the data of
+! the routine, the procedure or method, or the procedure whose locals the method shares INCLUDEs a file, or when
+! that procedure cannot be told. 0 = a local of the expanded stream that this table does not hold is another's.
+! ------------------------------------------------------------------------------------
+VitSymbols.IncLocalMay Procedure(LONG pTokPos)
+sc  long,auto
+  code
+  self.EnsureFresh()
+  sc = self.ScopeContaining(pTokPos, vs:scRoutine, vs:scRoutine)
+  if sc
+    get(self.scopes, sc)
+    if ~errorcode() and self.scopes.unseen then return 1.
+  end
+  sc = self.ScopeContaining(pTokPos, vs:scProc, vs:scMethod)
+  if ~sc then return 0.
+  get(self.scopes, sc)
+  if errorcode() then return 1.
+  if self.scopes.unseen or self.scopes.hostId < 0 then return 1.
+  if ~self.scopes.hostId then return 0.
+  get(self.scopes, self.scopes.hostId)
+  if errorcode() then return 1.
+  return self.scopes.unseen
 
 ! ------------------------------------------------------------------------------------
 ! The MAP prototypes of this file, by name, counted. Every prototype line inside a MAP or
@@ -1744,6 +2417,28 @@ n  long
   return n
 
 ! ------------------------------------------------------------------------------------
+! 1 = pLeafU, a file name with its folder dropped, in upper case, is StringTheory.inc or one of Clarion's own
+! headers: the ABC library's AB*.INC, the files of names, and the runtime's CWUTIL.INC, CWSYNCHC.INC and
+! CWSYNCHM.INC. None of them gives the program a procedure of its own named Val, Size or Chr. AB*.INC with a digit
+! in its name is no header of the library: a generated module's include is the application's name and a number,
+! and it holds the program's own prototypes.
+! ------------------------------------------------------------------------------------
+VitSymbols.ClarionHeader Procedure(STRING pLeafU)
+n  long,auto
+k  long,auto
+  code
+  n = len(clip(pLeafU))
+  if n >= 7 and sub(pLeafU, 1, 2) = 'AB' and sub(pLeafU, n - 3, 4) = '.INC'
+    loop k = 3 to n - 4
+      if pLeafU[k] >= '0' and pLeafU[k] <= '9' then return 0.
+    end
+    return 1
+  end
+  if instring('|' & clip(pLeafU) & '|', '|STRINGTHEORY.INC|EQUATES.CLW|KEYCODES.CLW|ERRORS.CLW|PROPERTY.CLW|' &          |
+              'PRNPROP.CLW|TPLEQU.CLW|RESDEF.CLW|WINEQU.CLW|CWUTIL.INC|CWSYNCHC.INC|CWSYNCHM.INC|', 1, 1) then return 1.
+  return 0
+
+! ------------------------------------------------------------------------------------
 ! THE MAP PROTOTYPES OF THE INCLUDE-EXPANDED STREAM, read once per file with the expanded
 ! registry. That stream is this file with each include it could read written in where its
 ! INCLUDE stood, so a MAP there holds the prototypes of every file it INCLUDEs as well as this
@@ -1760,11 +2455,19 @@ N       long,auto
 x       long,auto
 t2      long,auto
 depth   long
+lostCd  byte ! 1 = the walk is in code: an include not found there holds no MAP
+mp      long,auto
+mq      long,auto
+me      long,auto
+mLeaf   string(260),auto
 w2      StringTheory
   code
   free(self.incProtos)
   self.incRead = 0
   self.incMiss = 0
+  self.incMissX = 0
+  self.incLost = 0
+  self.incProcType = 0
   if self.expTk &= NULL or self.incProtos &= NULL then return.
   saveTk &= self.tk
   self.tk &= self.expTk
@@ -1776,7 +2479,27 @@ w2      StringTheory
       do InBlock
       cycle
     end
-    if self.tk.tokens.level <> '+' or ~self.tk.tokens.firstOnLine then cycle.
+    ! an include not found in data, outside a MAP: its '! #error' line is in the text in front of a token
+    if ~lostCd and not self.tk.tokens.strBefore &= NULL
+      if instring('! #error ', self.tk.tokens.strBefore, 1, 1) then self.incLost = 1.
+    end
+    if ~self.tk.tokens.firstOnLine then cycle.
+    if self.tk.tokens.level <> '+'
+      case upper(self.TokText(x))
+      of 'CODE'
+        if self.tk.tokens.type = vt:reservedWord then lostCd = 1.
+      of 'DATA'
+        if self.tk.tokens.type = vt:reservedWord then lostCd = 0.
+      else
+        if lostCd and (self.IsColOneLabel(x) or self.ColOneMethodDot(x))
+          case upper(self.TokText(x + 1))
+          of 'PROCEDURE' orof 'FUNCTION'
+            lostCd = 0
+          end
+        end
+      end
+      cycle
+    end
     case upper(self.TokText(x))
     of 'MAP' orof 'MODULE'
       depth = 1
@@ -1790,7 +2513,7 @@ w2      StringTheory
 !      text in front of a token, and is looked for before anything else moves the buffer ----
 InBlock routine
   if not self.tk.tokens.strBefore &= NULL
-    if instring('! #error ', self.tk.tokens.strBefore, 1, 1) then self.incMiss = 1.
+    if instring('! #error ', self.tk.tokens.strBefore, 1, 1) then self.incMiss = 1 ; do MissOwn.
   end
   if self.TokIsEOL(x) then exit.
   if self.IsColOneLabel(x) or self.ColOneMethodDot(x)
@@ -1811,14 +2534,39 @@ InBlock routine
     clear(self.incProtos)
     self.incProtos.nameU = upper(self.TokText(x))
     self.incProtos.sig = self.ProtoSig(x)
+    self.incProtos.isType = self.ProtoIsType(x)
+    if self.incProtos.isType then self.incProcType += 1.
     add(self.incProtos)
   end
-  if upper(self.TokText(x)) = 'INCLUDE' then self.incMiss = 1.
+  if upper(self.TokText(x)) = 'INCLUDE' then self.incMiss = 1 ; self.incMissX = 1.
   case self.TokLevel(x)
   of '+'
     depth += 1
   of '-'
     depth -= 1
+  end
+
+! ---- each '! #error' line in the text in front of the token names what was not found or read, after ': '.
+!      incMissX = 1 unless that file, its folder dropped, is one of Clarion's own headers (ClarionHeader) ----
+MissOwn routine
+  mp = 1
+  loop
+    mp = instring('! #error ', self.tk.tokens.strBefore, 1, mp)
+    if ~mp then break.
+    me = w2.findByte(13, mp,, self.tk.tokens.strBefore) ! <carriage return>
+    mq = w2.findByte(10, mp,, self.tk.tokens.strBefore) ! <line feed>
+    if ~me or (mq and mq < me) then me = mq.
+    if ~me then me = size(self.tk.tokens.strBefore) + 1.
+    mq = instring(': ', self.tk.tokens.strBefore, 1, mp)
+    if ~mq or mq + 2 >= me then self.incMissX = 1 ; break.
+    mLeaf = upper(self.tk.tokens.strBefore[mq + 2 : me - 1])
+    mq = len(clip(mLeaf))
+    loop while mq > 0 and mLeaf[mq] <> '\' and mLeaf[mq] <> '/'
+      mq -= 1
+    end
+    if mq then mLeaf = sub(mLeaf, mq + 1, len(clip(mLeaf)) - mq).
+    if ~self.ClarionHeader(left(mLeaf)) then self.incMissX = 1 ; break.
+    mp = me
   end
 
 ! ------------------------------------------------------------------------------------
@@ -1869,6 +2617,109 @@ sg  StringTheory
   return sg.getValue()
 
 ! ------------------------------------------------------------------------------------
+! The parameter types (SigTypes) of the one prototype of pNameU this file holds, or the files its MAP
+! INCLUDEs hold when they are read. Blank when there is none, when there are two, and when the words
+! of the line did not fit where they are kept.
+! ------------------------------------------------------------------------------------
+VitSymbols.OneProtoTypes Procedure(STRING pNameU)
+t  long,auto
+  code
+  t = self.MapProtoTok(pNameU)
+  if t then return self.SigTypes(self.ProtoSig(t)).
+  if self.IncProtoCount(pNameU) <> 1 then return ''.
+  if len(clip(self.incProtos.sig)) >= size(self.incProtos.sig) - 1 then return ''.
+  return self.SigTypes(clip(self.incProtos.sig))
+
+! ------------------------------------------------------------------------------------
+! The types in the brackets of a prototype line's words (ProtoSig), the parameters' names and default
+! values left out: `FOO PROCEDURE ( * LONG PN , STRING PS = 'A' ) , LONG` answers `( * LONG , STRING )`.
+! A line with no brackets answers `( )`. Blank when the answer does not fit.
+! ------------------------------------------------------------------------------------
+VitSymbols.SigTypes Procedure(STRING pSig)
+ans  string(vs:maxSlots)
+n    long
+i    long,auto
+e    long,auto
+b    long,auto
+d    long
+nw   long     ! words of this parameter's type and name seen
+df   byte     ! inside a default value
+q    byte     !   and inside its quotes
+  code
+  e = len(clip(pSig))
+  i = instring('(', pSig, 1, 1)
+  if ~i then return '( )'.
+  loop while i <= e
+    if pSig[i] = ' ' then i += 1 ; cycle.
+    b = i
+    loop while i <= e
+      if pSig[i] = '''' then q = choose(~q).
+      if ~q and pSig[i] = ' ' then break.
+      i += 1
+    end
+    case val(pSig[b])
+    of 40 orof 91                    ! '(' orof '['
+      d += 1
+    of 41 orof 93                    ! ')' orof ']'
+      d -= 1
+      if ~d then df = 0.
+    of 44                            ! <comma>
+      if d = 1 then nw = 0 ; df = 0.
+    of 61                            ! '='
+      df = 1
+    of 62                            ! '>'
+      if d = 1 then df = 0.
+    of 46                            ! <dot>
+      nw = 0
+    of 63                            ! '?'
+      nw = 1
+    of 65 to 90 orof 95              ! 'A' to 'Z' orof '_'
+      if ~df and pSig[b : i - 1] <> 'CONST'
+        nw += 1
+        if nw > 1 then cycle.        ! the parameter's name
+      end
+    end
+    if df then cycle.
+    if n + i - b + 1 > size(ans) then return ''.
+    ans[n + 1 : n + i - b] = pSig[b : i - 1]
+    n += i - b + 1
+    if ~d then break.
+  end
+  return clip(ans)
+
+! ------------------------------------------------------------------------------------
+! Does the prototype line that starts at pIx carry the TYPE attribute - the word TYPE after a
+! comma, outside every bracket? Such a line declares no procedure: it names a procedure type,
+! and a parameter of that type is a procedure passed in.
+! ------------------------------------------------------------------------------------
+VitSymbols.ProtoIsType Procedure(LONG pIx)
+p   long,auto
+d   long
+cm  byte
+  code
+  p = pIx
+  loop while ~self.TokIsEOL(p)
+    if self.TokText(p) = '|' then p += 1 ; cycle.
+    case self.TokText(p)
+    of '('
+      d += 1
+      cm = 0
+    of ')'
+      d -= 1
+      cm = 0
+    of ','
+      cm = 1
+    else
+      if cm and ~d
+        if upper(self.TokText(p)) = 'TYPE' then return 1.
+      end
+      cm = 0
+    end
+    p += 1
+  end
+  return 0
+
+! ------------------------------------------------------------------------------------
 ! How many prototypes of method pNameU does class pOwnerU see - its own rows and every
 ! parent's, walked as MethodIsVirtual walks them, since an inherited overload binds too.
 ! More than one = an overload, and the summary of the one body here must not be trusted.
@@ -1912,6 +2763,103 @@ expOn byte,auto
     curO = self.types.parentU
   end
   return n
+
+! ------------------------------------------------------------------------------------
+! Does a parent of class pOwnerU declare method pNameU with other parameters than the prototype at
+! pTok? A call binds such an inherited overload as readily as the class's own, so the prototype at
+! pTok does not say how the call passes its arguments. A parent's prototype with as many parameters,
+! of the same types, each passed the same way, is the same method declared again and does not count.
+! A parent that cannot be told counts, as in MethodProtoCount. 1 = such an overload, or not known.
+! ------------------------------------------------------------------------------------
+VitSymbols.MethodChainOver Procedure(STRING pOwnerU, STRING pNameU, LONG pTok)
+m     long,auto
+td    long,auto
+hops  long,auto
+aMin  long
+aMax  long                ! no AUTO: may be read before it is set
+expOn byte,auto
+found byte
+slots string(vs:maxSlots) ! no AUTO: may be read before it is set
+mask  string(32),auto
+curO  string(vs:maxName),auto
+nU    string(vs:maxName),auto
+  code
+  if self.methods &= NULL then return 0.
+  expOn = choose(not self.expTk &= NULL)
+  nU = upper(pNameU)
+  loop m = 1 to records(self.methods)
+    get(self.methods, m)
+    if errorcode() then break.
+    if expOn and self.methods.fromRaw then cycle.
+    if self.methods.tok <> pTok or self.methods.nameU <> nU then cycle.
+    aMin = self.methods.argMin ; aMax = self.methods.argMax ; slots = self.methods.pSlotsU
+    found = 1 ; break
+  end
+  if ~found then return 1.
+  mask = self.ProtoRefMask(pTok)
+  curO = upper(pOwnerU)
+  loop hops = 1 to 32
+    td = self.FindTypeDef(curO)
+    if ~td then return 0.
+    get(self.types, td)
+    if errorcode() or ~self.types.parentU then return 0.
+    if self.types.parentU = vs:unknownType then return 1.
+    curO = self.types.parentU
+    loop m = 1 to records(self.methods)
+      get(self.methods, m)
+      if errorcode() then break.
+      if expOn and self.methods.fromRaw then cycle.
+      if self.methods.ownerU <> curO or self.methods.nameU <> nU then cycle.
+      if aMax < 0 or self.methods.argMin <> aMin or self.methods.argMax <> aMax then return 1.
+      if aMax and (~slots or self.methods.pSlotsU <> slots) then return 1.
+      if self.ProtoRefMask(self.methods.tok) <> mask then return 1.
+    end
+  end
+  return 1
+
+! ------------------------------------------------------------------------------------
+! How the prototype at pTok passes each parameter, one character a parameter in order: '*' by
+! address (`*LONG p`, and a reference `&STRING p`), '-' by value. As VitEngine.ProtoParamIsRef
+! reads one slot, from the stream the method rows index. Past 32 parameters nothing more is read.
+! ------------------------------------------------------------------------------------
+VitSymbols.ProtoRefMask Procedure(LONG pTok)
+z    long,auto
+d    long
+pos  long
+dn   byte
+mk   string(32)
+tx   string(vs:maxName),auto
+ts   &VitTokenize
+  code
+  if pTok < 1 then return mk.
+  ts &= self.tk
+  if not self.expTk &= NULL then ts &= self.expTk.
+  loop z = pTok + 1 to pTok + 400
+    get(ts.tokens, z)
+    if errorcode() or ts.tokens.tok &= NULL then break.
+    if ts.tokens.tok[1] = '<10>' then break.
+    if ~pos
+      if ts.tokens.tok = '(' then pos = 1 ; d = 1.
+      cycle
+    end
+    case ts.tokens.tok
+    of '(' orof '['
+      d += 1
+      cycle
+    of ')' orof ']'
+      d -= 1
+      if ~d then break.
+      cycle
+    of ','
+      if d = 1 then pos += 1 ; dn = 0 ; cycle.
+    end
+    if d <> 1 or dn or pos > 32 then cycle.
+    tx = upper(ts.tokens.tok)
+    if tx[1] = '<<' or tx = 'CONST' then cycle.
+    dn = 1
+    mk[pos] = choose(tx[1] = '*' or tx = '&', '*', '-')
+  end
+  return mk
 
 ! ------------------------------------------------------------------------------------
 ! is method pNameU on class pOwnerU VIRTUAL?
@@ -2010,8 +2958,11 @@ nU  string(vs:maxName),AUTO
 ! has to AGREE across the run as well, because a run holding both spellings has no
 ! single answer either.
 !
-! pUseTok is WHERE THE QUESTION IS BEING ASKED FROM, and it is consulted on exactly one
-! path: a run that disagrees. See ScopeNarrow at the foot of this procedure.
+! pUseTok is WHERE THE QUESTION IS BEING ASKED FROM. A row declared in a routine, procedure
+! or method the use cannot see is passed over on every run (FieldFar): a structure that is
+! local to another procedure is not the one the name means here, and a run of such rows
+! alone has no answer. A run that still disagrees is narrowed to the use site: see
+! ScopeNarrow at the foot of this procedure.
 ! ------------------------------------------------------------------------------------
 VitSymbols.ResolveMember Procedure(STRING pOwnerU, STRING pNameU, LONG pUseTok)
 f      long,auto
@@ -2055,7 +3006,7 @@ lvOk   byte,auto          !   ... and whether the target resolved at all
   usOk  = 0
   loop
     hops += 1
-    if hops > 32 then break.                    ! inheritance cycle cap
+    if hops > 32 then break.                        ! inheritance cycle cap
     ! *** A RUN OF ROWS MAY DISAGREE, AND THEN THERE IS NO ANSWER. *** AddTypeField does not
     ! dedupe and the registry is scope-blind, so two procedures that each declare a local QUEUE
     ! of the same name contribute their fields to ONE (owner, name) run. Answering from whichever
@@ -2078,13 +3029,13 @@ lvOk   byte,auto          !   ... and whether the target resolved at all
     tClash = 0
     td = self.FindTypeDef(curO)
     if td then do TypeClash.
-    if self.regSorted                           ! keyed GET per hop instead of scanning every field
+    if self.regSorted                               ! keyed GET per hop instead of scanning every field
       self.fields.ownerU = curO
       self.fields.nameU  = nU
       get(self.fields, self.fields.ownerU, self.fields.nameU)
       if ~errorcode()
         fp = pointer(self.fields)
-        loop fq = fp - 1 to 1 by -1             ! back to the start of the run
+        loop fq = fp - 1 to 1 by -1                 ! back to the start of the run
           get(self.fields, fq)
           if errorcode() then break.
           if self.fields.ownerU <> curO or self.fields.nameU <> nU then break.
@@ -2094,21 +3045,22 @@ lvOk   byte,auto          !   ... and whether the target resolved at all
           get(self.fields, fq)
           if errorcode() then break.
           if self.fields.ownerU <> curO or self.fields.nameU <> nU then break.
+          if self.FieldFar(fq, pUseTok) then cycle. ! local to a scope the use cannot see
           if ~fSeen
             fSeen = 1
             fTy = self.fields.fieldTypeU
             fLk = self.fields.isLike
             fDt = self.fields.declTok
           elsif self.fields.fieldTypeU <> fTy or self.fields.isLike <> fLk
-            clash = 1                           ! the run disagrees - do not guess from it. one further question is asked below
+            clash = 1                               ! the run disagrees - do not guess from it. one further question is asked below
             break
-          elsif self.fields.declTok             ! a row that KNOWS where it was declared. A row that
-            if ~fDt                             !   does not - declTok 0, the include-EXPANDED pass -
-              fDt = self.fields.declTok         !   has no opinion and neither answers nor objects,
-            elsif self.fields.declTok <> fDt    !   which is what lets the two passes share a run.
-              fDtC = 1                          ! two declarations wearing one LIKE target: the TYPE
-            end                                 !   agrees so this is no clash, but there is no single
-          end                                   !   scope to resolve that target from
+          elsif self.fields.declTok                 ! a row that KNOWS where it was declared. A row that
+            if ~fDt                                 !   does not - declTok 0, the include-EXPANDED pass -
+              fDt = self.fields.declTok             !   has no opinion and neither answers nor objects,
+            elsif self.fields.declTok <> fDt        !   which is what lets the two passes share a run.
+              fDtC = 1                              ! two declarations wearing one LIKE target: the TYPE
+            end                                     !   agrees so this is no clash, but there is no single
+          end                                       !   scope to resolve that target from
         end
       end
     else
@@ -2116,15 +3068,16 @@ lvOk   byte,auto          !   ... and whether the target resolved at all
         get(self.fields, f)
         if self.fields.ownerU <> curO then cycle.
         if self.fields.nameU <> nU then cycle.
+        if self.FieldFar(f, pUseTok) then cycle.    ! local to a scope the use cannot see
         if ~fSeen
           fSeen = 1
           fTy = self.fields.fieldTypeU
           fLk = self.fields.isLike
           fDt = self.fields.declTok
         elsif self.fields.fieldTypeU <> fTy or self.fields.isLike <> fLk
-          clash = 1                             ! same rule, and the same second question, on the unsorted path
+          clash = 1                                 ! same rule, and the same second question, on the unsorted path
           break
-        elsif self.fields.declTok               ! and the same LIKE-target rule, on the unsorted path
+        elsif self.fields.declTok                   ! and the same LIKE-target rule, on the unsorted path
           if ~fDt
             fDt = self.fields.declTok
           elsif self.fields.declTok <> fDt
@@ -2150,6 +3103,7 @@ lvOk   byte,auto          !   ... and whether the target resolved at all
       fDtC  = nDtC
     end
     if fSeen
+      if fTy = vs:unknownType then return ''.   ! declared here with a type that is not read
       if ~fLk then return fTy.
       if self.FindTypeDef(fTy) then return fTy. ! LIKE(SomeType) - the name IS a type
       do LikeVar                                ! LIKE(someVariable) - ask what THAT was declared as
@@ -2445,6 +3399,8 @@ aTok  string(vs:maxName),auto ! the caller's type for this position
 sTok  string(vs:maxName),auto ! the prototype's type for this position
 aInst byte,auto               ! this argument is a structure instance, passed whole
 aTd   long,auto               !   ... and the registry row that says so
+aHop  long,auto               ! a class argument: the step up its parents
+aUp   string(vs:maxName),auto !   ... and the parent it is at
   code
   if pArgCount < 1 or                          |   ! nothing to test
      ~pArgTypesU   or                          |   ! caller could type NOTHING - do not narrow
@@ -2460,6 +3416,7 @@ aTd   long,auto               !   ... and the registry row that says so
       cycle
     end
     if aTok = vs:unknownType then cycle.
+    if sTok = vs:unknownType then cycle.       ! a parameter declared with no type takes any argument
     if aTok = vs:scalarArg                     ! a numeric or quoted LITERAL: definitely a value,
       if self.FindTypeDef(sTok) then return 0. !   so a parameter wanting a class instance is out
       cycle
@@ -2489,6 +3446,24 @@ InstArg routine
   if ~aTd then exit.
   get(self.types, aTd)
   if ~errorcode() and self.types.isInst then aInst = 1.
+  if aInst or errorcode() then exit.
+  ! A VARIABLE OF A NAMED TYPE binds by the same rules as the structure's own label
+  case self.types.kind
+  of vs:tkQueue
+    if sTok = 'QUEUE' then aInst = 1.
+  of vs:tkGroup orof vs:tkRecord
+    if sTok = 'GROUP' or sTok = 'STRING' then aInst = 1.
+  of vs:tkClass
+    loop aHop = 1 to 32
+      aUp = self.types.parentU
+      if ~aUp then break.
+      if aUp = sTok or aUp = vs:unknownType then aInst = 1 ; break.
+      aTd = self.FindTypeDef(aUp)
+      if ~aTd then aInst = 1 ; break. ! a parent that is not read: it may be the slot's type
+      get(self.types, aTd)
+      if errorcode() then aInst = 1 ; break.
+    end
+  end
 
 NextArg routine
   aTok = ''
@@ -2523,6 +3498,7 @@ p     long,auto          ! overload run: the row the keyed GET landed on
 rc    string(vs:maxName) !   its return class, and
 rr    byte               !   its ref flag - both must hold across the WHOLE run
 seenA byte,auto          ! linear branch: first matching row found
+hit   byte               ! a class below has answered: rc and rr hold, and every class above must agree
   code
   self.EnsureFresh()                                                                  ! consumer gate
   pIsRef = 0
@@ -2553,6 +3529,7 @@ seenA byte,auto          ! linear branch: first matching row found
           if self.methods.nameU <> nU then break.
           if ~self.ArityAdmits(self.methods.argMin, self.methods.argMax, pArgCount) then cycle.
           if ~self.ArgAdmits(self.methods.pSlotsU, pArgCount, pArgTypesU) then cycle. ! every position, not just the first
+          if hit and (self.methods.retClassU <> rc or self.methods.retRef <> rr) then pIsRef = 0 ; return ''.
           if ~seenA
             seenA = 1
             rc = self.methods.retClassU
@@ -2562,10 +3539,7 @@ seenA byte,auto          ! linear branch: first matching row found
             return ''                                                                 !   whose two forms overlap at 1..3 args once defaults and <> are
           end                                                                         !   counted. Refuse rather than guess: the argument TYPES, asked by
         end                                                                           !   ArgAdmits above, are what separate those.
-        if seenA
-          pIsRef = rr
-          return rc
-        end
+        if seenA then hit = 1.                                                        ! an inherited overload binds as readily: go on up
       end
     else
       seenA = 0
@@ -2576,6 +3550,7 @@ seenA byte,auto          ! linear branch: first matching row found
         if self.methods.nameU <> nU then cycle.
         if ~self.ArityAdmits(self.methods.argMin, self.methods.argMax, pArgCount) then cycle.
         if ~self.ArgAdmits(self.methods.pSlotsU, pArgCount, pArgTypesU) then cycle.   ! both paths ask the same two questions: arity, then argument types.
+        if hit and (self.methods.retClassU <> rc or self.methods.retRef <> rr) then pIsRef = 0 ; return ''.
         if ~seenA
           seenA = 1
           rc = self.methods.retClassU
@@ -2585,17 +3560,16 @@ seenA byte,auto          ! linear branch: first matching row found
           return ''
         end
       end
-      if seenA
-        pIsRef = rr
-        return rc
-      end
+      if seenA then hit = 1.
     end
     td = self.FindTypeDef(curO)                                                       ! not declared here - try the parent
     if ~td then break.
     get(self.types, td)
     if ~self.types.parentU then break.
+    if hit and self.types.parentU = vs:unknownType then pIsRef = 0 ; return ''.
     curO = self.types.parentU
   end
+  if hit then pIsRef = rr ; return rc.
   return ''
 
 ! ------------------------------------------------------------------------------------
@@ -2608,20 +3582,24 @@ seenA byte,auto          ! linear branch: first matching row found
 ! ------------------------------------------------------------------------------------
 VitSymbols.LookupChain Procedure(STRING pHeadTypeU, STRING pSegsBar, LONG pUseTok)
 cur   string(vs:maxName),AUTO
-seg   StringTheory
-i     long,auto
+a     long,auto
+p     long,auto
+n     long,auto
   code
   self.EnsureFresh()                      ! consumer gate
   cur = upper(pHeadTypeU)
   if ~cur then return ''.
-  seg.setValue(pSegsBar,st:clip)
-  if ~seg._DataEnd then return clip(cur). ! no segments - head is already the type
-  seg.split('|',,,,st:clip)
-  loop i = 1 to seg.records()
-    seg.setValueFromLine(i)
-    if ~seg._DataEnd then cycle.
-    cur = self.ResolveMember(cur, seg.getValue(), pUseTok)
-    if ~cur then return ''.
+  n = len(clip(pSegsBar))
+  if ~n then return clip(cur).            ! no segments - head is already the type
+  a = 1
+  loop while a <= n                       ! each name between two bars, in order; a blank one is passed over
+    p = instring('|', pSegsBar, 1, a)
+    if ~p then p = n + 1.
+    if p > a and pSegsBar[a : p - 1] <> ''
+      cur = self.ResolveMember(cur, clip(pSegsBar[a : p - 1]), pUseTok)
+      if ~cur then return ''.
+    end
+    a = p + 1
   end
   return clip(cur)
 
@@ -2738,7 +3716,8 @@ VitSymbols.LookupIn Procedure(STRING pNameU, LONG pTokPos, *STRING pTypeU, *BYTE
 sym  long
 tgt  STRING(vs:maxName)
   code
-  if pDepth > 8 then return false. ! LIKE cycle cap
+  if pDepth > 8 then return false.  ! LIKE cycle cap
+  if ~pDepth then self.mayCall = 0.
   ! Visible walks the ladder and says what the name binds to. A structure written as a block
   ! answers its own label, the name the type registry knows it by. A name declared where this
   ! table cannot read it, or that a declaration it cannot see may hide, answers vs:unknownType
@@ -2753,6 +3732,7 @@ tgt  STRING(vs:maxName)
     pTypeU = self.hidden.typeU
     pIsRef = 0
     if self.hidden.typeU = vs:unknownType then pIsRef = 1.
+    if self.hidden.mayProc then self.mayCall = 1.
     return true
   of vs:visUnknown
     pTypeU = vs:unknownType
@@ -2773,6 +3753,9 @@ dTok long,auto
   end
   pTypeU = self.syms.typeU
   pIsRef = self.syms.isRef
+  if self.syms.mayProc = 1 then self.mayCall = 1.
+  ! a parameter that is a procedure passed in: no type a rule may read, and no proof takes it for data
+  if self.syms.isProc then pTypeU = vs:unknownType ; pIsRef = 1.
   return true
 
 ! ------------------------------------------------------------------------------------
@@ -2813,6 +3796,368 @@ num  StringTheory
   if ~num._DataEnd or ~num.IsAllDigits() then return 0.
   if self.DeclaredHasDim(pName, pTokPos) then return 0.
   return num.getValue()
+
+! ------------------------------------------------------------------------------------
+! The label token of pName's declaration visible at pTokPos, when it is one declaration this file
+! reads whole: one row in its scope, no reference, no LIKE, and no DIM, also on a structure around
+! it. A dotted name, grp.name, is followed through the type registry (DottedDeclTok). 0 = none, or
+! it cannot be told. DeclaredCharCap and DeclaredDecimal read the size written after it.
+! ------------------------------------------------------------------------------------
+VitSymbols.DeclaredDeclTok Procedure(STRING pName, LONG pTokPos)
+sym  long
+t    long,auto
+nm   STRING(vs:maxName),AUTO
+  code
+  self.EnsureFresh()
+  if instring('.', pName, 1, 1) then return self.DottedDeclTok(pName, pTokPos).
+  nm = upper(pName)
+  if self.Visible(nm, pTokPos, sym) <> vs:visSym then return 0.
+  if self.SymRunLen(sym) > 1 then return 0.
+  get(self.syms, sym)
+  if errorcode() then return 0.
+  if self.syms.isRef or self.syms.isLike or self.syms.dimHeld then return 0.
+  t = self.syms.declTok ! before DeclaredHasDim, which moves the row
+  if self.DeclaredHasDim(pName, pTokPos) then return 0.
+  return t
+
+! ------------------------------------------------------------------------------------
+! How many characters pName holds, read from its declaration visible at pTokPos: a variable or
+! a field of a structure declared STRING(n), CSTRING(n) or PSTRING(n) with n written as a
+! number. A STRING holds n; a CSTRING and a PSTRING hold n - 1, since one byte is the end mark
+! or the length. 0 = not one of those, or it cannot be told (DeclaredDeclTok).
+! ------------------------------------------------------------------------------------
+VitSymbols.DeclaredCharCap Procedure(STRING pName, LONG pTokPos)
+t    long,auto
+kU   STRING(8),AUTO
+num  StringTheory
+  code
+  t = self.DeclaredDeclTok(pName, pTokPos)
+  if t < 1 then return 0.
+  kU = upper(self.TokText(t + 1))
+  case kU
+  of 'STRING' orof 'CSTRING' orof 'PSTRING'
+  else
+    return 0
+  end
+  if self.TokText(t + 2) <> '(' or self.TokText(t + 4) <> ')' then return 0.
+  num.setValue(self.TokText(t + 3))
+  if ~num._DataEnd or ~num.IsAllDigits() then return 0.
+  if kU = 'STRING' then return num.getValue().
+  return num.getValue() - 1
+
+! ------------------------------------------------------------------------------------
+! A DECIMAL(p,s) or PDECIMAL(p,s) - or (p), with no places - read from pName's declaration
+! visible at pTokPos, with p and s written as numbers. 1 = one: pDigits = p - s, the digits
+! before the point, and pPlaces = s. 0 = not one, or it cannot be told (DeclaredDeclTok).
+! ------------------------------------------------------------------------------------
+VitSymbols.DeclaredDecimal Procedure(STRING pName, LONG pTokPos, *LONG pDigits, *LONG pPlaces)
+t    long,auto
+kU   STRING(8),AUTO
+num  StringTheory
+  code
+  pDigits = 0
+  pPlaces = 0
+  t = self.DeclaredDeclTok(pName, pTokPos)
+  if t < 1 then return 0.
+  kU = upper(self.TokText(t + 1))
+  case kU
+  of 'DECIMAL' orof 'PDECIMAL'
+  else
+    return 0
+  end
+  if self.TokText(t + 2) <> '(' then return 0.
+  num.setValue(self.TokText(t + 3))
+  if ~num._DataEnd or ~num.IsAllDigits() then return 0.
+  pDigits = num.getValue()
+  case self.TokText(t + 4)
+  of ')'
+  of ','
+    num.setValue(self.TokText(t + 5))
+    if ~num._DataEnd or ~num.IsAllDigits() or self.TokText(t + 6) <> ')' then pDigits = 0 ; return 0.
+    pPlaces = num.getValue()
+  else
+    pDigits = 0
+    return 0
+  end
+  if pPlaces > pDigits then pDigits = 0 ; pPlaces = 0 ; return 0.
+  pDigits -= pPlaces
+  return 1
+
+! ------------------------------------------------------------------------------------
+! The label token of the dotted field pName - grp.name, rec.addr.city - as DeclaredDeclTok finds
+! one for a plain name. The head resolves as DottedOneChar resolves it, each name on the way walks
+! to the next owner, and the last name must be ONE row of that owner, read from this file, with
+! no DIM, no reference and no LIKE. 0 = none, or it cannot be told: an array anywhere on the way,
+! a field the owner inherits from a parent, a name declared twice, a structure read from an include.
+! ------------------------------------------------------------------------------------
+VitSymbols.DottedDeclTok Procedure(STRING pName, LONG pTokPos)
+nEx   long               ! rows of the field with no place - the second reading of a structure, or an include's
+nRw   long               !   and rows of this file's own
+txt   STRING(vs:maxName),AUTO
+head  STRING(vs:maxName),AUTO
+lastU STRING(vs:maxName),AUTO
+tU    STRING(vs:maxName)
+segs  StringTheory
+rf    BYTE
+hRow  long
+row   long
+dotP  long,auto
+lastP long,auto
+tLen  long,auto
+hop   long,auto
+z     long,auto
+td    long,auto
+zp    long,auto
+  code
+  tLen = len(clip(pName))
+  if ~tLen or tLen > size(txt) then return 0.
+  txt = pName
+  segs.setValue(txt[1 : tLen])
+  dotP = segs.findByte(46)                                               ! the first <dot>
+  lastP = tLen
+  loop while lastP > dotP and txt[lastP] <> '.'                          ! and the last
+    lastP -= 1
+  end
+  if dotP < 2 or lastP >= tLen or lastP = dotP + 1 then return 0.        ! no head, no field, or an empty segment between
+  head = upper(txt[1 : dotP - 1])
+  if self.Visible(head, pTokPos, hRow) = vs:visSym                       ! a head that is an array, or LIKE a variable
+    get(self.syms, hRow)
+    if errorcode() then return 0.
+    if self.syms.dimHeld or self.DimOnLine(self.syms.declTok) then return 0.
+    if self.syms.isLike and ~self.FindTypeDef(self.syms.typeU) then return 0.
+  end
+  if ~self.Lookup(head, pTokPos, tU, rf)
+    if ~self.FindTypeDef(head) then return 0.                            ! a labelled structure instance
+    tU = head
+  end
+  if lastP > dotP                                                        ! the names between the head and the field
+    segs.setValue(txt[dotP + 1 : lastP - 1])
+    segs.split('.')
+    loop hop = 1 to segs.records()
+      if self.FieldMayDim(tU, segs.getLine(hop)) then return 0.
+      tU = self.ResolveMember(tU, segs.getLine(hop), pTokPos)
+      if ~tU then return 0.
+    end
+  end
+  td = self.FindTypeDef(tU)
+  if ~td then return 0.
+  get(self.types, td)
+  if errorcode() or self.types.dimmed then return 0.
+  lastU = upper(txt[lastP + 1 : tLen])
+  zp = 1                                                          ! sorted: from the first row of (owner, name)
+  if self.regSorted
+    self.fields.ownerU = tU
+    self.fields.nameU  = lastU
+    get(self.fields, self.fields.ownerU, self.fields.nameU)
+    if errorcode() then return 0.
+    zp = pointer(self.fields)
+    loop while zp > 1
+      get(self.fields, zp - 1)
+      if errorcode() or self.fields.ownerU <> tU or self.fields.nameU <> lastU then break.
+      zp -= 1
+    end
+  end
+  loop z = zp to records(self.fields)
+    get(self.fields, z)
+    if errorcode() then break.
+    if self.fields.ownerU <> tU or self.fields.nameU <> lastU
+      if self.regSorted then break.                               ! past the run
+      cycle
+    end
+    if ~self.fields.fromRaw or self.fields.declTok < 1 then nEx += 1 ; cycle.
+    nRw += 1
+    if self.FieldFar(z, pTokPos) then cycle.
+    if row then return 0.                                         ! declared twice
+    row = z
+  end
+  if nEx > nRw then return 0.                                     ! an included file declares it as well
+  if ~row then return 0.                                          ! not on this owner: inherited, or not read
+  get(self.fields, row)
+  if errorcode() or self.fields.isRef or self.fields.isLike then return 0.
+  if ~self.fields.noDim or self.fields.dimOn or ~self.fields.fromRaw then return 0.
+  return self.fields.declTok
+
+! ------------------------------------------------------------------------------------
+! The row of the field table that the dotted name pName means at pTokPos - grp.name, rec.addr.city,
+! self.total - for a question of WHICH field: the cross-reference asks it, and --rename=, which
+! changes a name and nothing a field holds. A pass that reads what a field holds may not.
+! It walks as DottedDeclTok walks, and answers more often, because a list needs to know only WHICH
+! field is meant, not what it holds: a reference, a LIKE and an array are answered, a field the
+! owner inherits is found on the parent that declares it, and a field of a FILE is found in its
+! RECORD. 0 = none, or it cannot be told: a name declared twice within reach, or a structure whose
+! declaration is not in the text this table was built from.
+! The two counts the report prints of the member walk are left as they were found.
+! ------------------------------------------------------------------------------------
+VitSymbols.DottedFieldRow Procedure(STRING pName, LONG pTokPos)
+c0   long,auto
+s0   long,auto
+ans  long,auto
+  code
+  c0 = self.runClash
+  s0 = self.runScoped
+  ans = self.DottedFieldWork(pName, pTokPos)
+  self.runClash = c0
+  self.runScoped = s0
+  return ans
+
+VitSymbols.DottedFieldWork Procedure(STRING pName, LONG pTokPos)
+txt   STRING(vs:maxName),AUTO
+head  STRING(vs:maxName),AUTO
+lastU STRING(vs:maxName),AUTO
+tU    STRING(vs:maxName)
+segs  StringTheory
+rf    BYTE
+rec   BYTE
+hRow  long
+row   long,auto
+dotP  long,auto
+lastP long,auto
+tLen  long,auto
+hop   long,auto
+up    long,auto
+z     long,auto
+td    long,auto
+zp    long,auto
+  code
+  tLen = len(clip(pName))
+  if ~tLen or tLen > size(txt) then return 0.
+  txt = pName
+  segs.setValue(txt[1 : tLen])
+  dotP = segs.findByte(46)                                               ! the first <dot>
+  lastP = tLen
+  loop while lastP > dotP and txt[lastP] <> '.'                          ! and the last
+    lastP -= 1
+  end
+  if dotP < 2 or lastP >= tLen or lastP = dotP + 1 then return 0.        ! no head, no field, or an empty segment between
+  head = upper(txt[1 : dotP - 1])
+  if self.Visible(head, pTokPos, hRow) = vs:visSym                       ! a head that is LIKE a variable
+    get(self.syms, hRow)
+    if errorcode() then return 0.
+    if self.syms.isLike and ~self.FindTypeDef(self.syms.typeU) then return 0.
+  end
+  if ~self.Lookup(head, pTokPos, tU, rf)
+    if ~self.FindTypeDef(head) then return 0.                            ! a labelled structure instance
+    tU = head
+  end
+  if lastP > dotP                                                        ! the names between the head and the field
+    segs.setValue(txt[dotP + 1 : lastP - 1])
+    segs.split('.')
+    loop hop = 1 to segs.records()
+      tU = self.ResolveMember(tU, segs.getLine(hop), pTokPos)
+      if ~tU then return 0.
+    end
+  end
+  lastU = upper(txt[lastP + 1 : tLen])
+  loop up = 1 to 16                                                      ! this owner, then each parent in turn
+    td = self.FindTypeDef(tU)
+    if ~td then return 0.
+    do OwnRow
+    if row < 0 then return 0.                                            ! declared twice
+    if row then return row.
+    get(self.types, td)
+    if errorcode() then return 0.
+    if self.types.kind = vs:tkOther and ~rec                             ! a FILE: its fields are in its RECORD
+      rec = 1
+      head = '$ANON:' & clip(tU) & ':RECORD'
+      if self.FindTypeDef(head) then tU = head ; cycle.
+      get(self.types, td)
+      if errorcode() then return 0.
+    end
+    if ~self.types.parentU or self.types.parentU = vs:unknownType then return 0.
+    tU = self.types.parentU
+  end
+  return 0
+
+! ---- row = the ONE row of (tU, lastU) read from this text that the use can see; 0 = none, -1 = more than one
+OwnRow routine
+  row = 0
+  zp = 1                                                           ! sorted: from the first row of (owner, name)
+  if self.regSorted
+    self.fields.ownerU = tU
+    self.fields.nameU  = lastU
+    get(self.fields, self.fields.ownerU, self.fields.nameU)
+    if errorcode() then exit.
+    zp = pointer(self.fields)
+    loop while zp > 1
+      get(self.fields, zp - 1)
+      if errorcode() or self.fields.ownerU <> tU or self.fields.nameU <> lastU then break.
+      zp -= 1
+    end
+  end
+  loop z = zp to records(self.fields)
+    get(self.fields, z)
+    if errorcode() then break.
+    if self.fields.ownerU <> tU or self.fields.nameU <> lastU
+      if self.regSorted then break.                                      ! past the run
+      cycle
+    end
+    if ~self.fields.fromRaw or self.fields.declTok < 1 then cycle.       ! the second reading of a structure, with no place
+    if self.FieldFar(z, pTokPos) then cycle.
+    if row then row = -1 ; exit.
+    row = z
+  end
+
+! ------------------------------------------------------------------------------------
+! How the structure that fields row pRow sits in is written, for a list of names: its label -
+! Customers - or, for a structure inside another, each label from the outside in with a dot
+! between: Customers.Addr. The RECORD of a FILE is passed over, as it is where a field of a file
+! is written: Customer.Name. The labels are read back from the field's own line, opener by
+! opener, and each must be the one the field table names; blank when one is not, when the row
+! has no place in this text, and when the structure is not a GROUP, QUEUE, CLASS, RECORD or
+! FILE - a window or a report holds controls, not fields.
+! ------------------------------------------------------------------------------------
+VitSymbols.FieldOwnerShown Procedure(LONG pRow)
+oU   STRING(vs:maxName),AUTO
+nmU  STRING(vs:maxName),AUTO
+shw  STRING(vs:maxName)
+i    long,auto
+lab  long,auto
+dep  long,auto
+td   long,auto
+n    long,auto
+m    long,auto
+  code
+  get(self.fields, pRow)
+  if errorcode() or ~self.fields.fromRaw or self.fields.declTok < 2 then return ''.
+  oU = self.fields.ownerU
+  i = self.fields.declTok
+  loop
+    td = self.FindTypeDef(oU)
+    if ~td then return ''.
+    get(self.types, td)
+    if errorcode() then return ''.
+    if self.types.kind = vs:tkOther and self.types.openU <> 'FILE' then return ''.
+    lab = 0
+    dep = 0
+    loop                         ! back to the opener this one sits in
+      i -= 1
+      if i < 2 then break.
+      case self.TokLevel(i)
+      of '-'
+        dep += 1
+      of '+'
+        if dep
+          dep -= 1
+        elsif self.IsColOneLabel(i - 1)
+          lab = i - 1
+          break
+        end
+      end
+    end
+    if ~lab then return ''.
+    nmU = upper(self.TokText(lab))
+    if oU = nmU or upper(self.TokText(lab + 1)) <> 'RECORD'
+      shw = choose(~shw, clip(self.TokText(lab)), clip(self.TokText(lab)) & '.' & shw)
+    end
+    if oU = nmU then return shw.                                         ! the outermost
+    n = len(clip(nmU))
+    m = len(clip(oU))
+    if m < n + 8 or oU[1 : 6] <> '$ANON:' then return ''.
+    if oU[m - n : m] <> ':' & nmU[1 : n] then return ''.
+    nmU = oU[7 : m - n - 1]                                              ! the structure it sits in
+    oU = nmU
+    i = lab
+  end
 
 ! ------------------------------------------------------------------------------------
 ! Does pName's declaration carry DIM? THREE answers, because two of them are not the
@@ -2906,8 +4251,10 @@ atEnd long ! the walk reached the end of the declaration's line
 ! field with no rows, rows that disagree, a LIKE, or a declaration not read to its end.
 ! A structure that is itself an array, by its own DIM or one it sits in, makes every field
 ! through it a whole element: 0. So does a name declared again with another parent.
+! pUseTok, when given, is where the pick is written: a row declared in a routine, procedure
+! or method that token cannot see is not a row of the field (FieldFar).
 ! ------------------------------------------------------------------------------------
-VitSymbols.FieldOneChar Procedure(STRING pOwnerU, STRING pNameU)
+VitSymbols.FieldOneChar Procedure(STRING pOwnerU, STRING pNameU, LONG pUseTok=0)
 z     long,auto
 td    long,auto
 hops  long,auto
@@ -2930,6 +4277,7 @@ curO  string(vs:maxName),auto
       get(self.fields, z)
       if errorcode() then break.
       if self.fields.ownerU <> curO or self.fields.nameU <> upper(pNameU) then cycle.
+      if self.FieldFar(z, pUseTok) then cycle.
       hit += 1
       if ~self.fields.noDim then return 0.
       case self.fields.fieldTypeU
@@ -2946,6 +4294,49 @@ curO  string(vs:maxName),auto
     curO = self.types.parentU
   end
   return 0
+
+! ------------------------------------------------------------------------------------
+! Is owner.name an array, or may it be? Asked of a name in the MIDDLE of a dotted chain -
+! hold.rows.name[i] - where an array makes the pick a whole element of it. 1 when any row
+! recorded for the field, in the owner or the nearest parent that declares it, carries DIM,
+! sits in a structure that does, or was not read to its end; and for a LIKE, which takes the
+! DIM of what it is like, when that is not a type the registry holds, or is one that is an
+! array itself. 1 as well when no row is found, or a parent cannot be told. 0 = every row was
+! read whole and none is an array.
+! ------------------------------------------------------------------------------------
+VitSymbols.FieldMayDim Procedure(STRING pOwnerU, STRING pNameU)
+z     long,auto
+td    long,auto
+hops  long,auto
+hit   long,auto
+curO  string(vs:maxName),auto
+  code
+  self.EnsureFresh()
+  if self.fields &= NULL then return 1.
+  curO = upper(pOwnerU)
+  loop hops = 1 to 32           ! inheritance cycle cap, as ResolveMember
+    hit = 0
+    loop z = 1 to records(self.fields)
+      get(self.fields, z)
+      if errorcode() then break.
+      if self.fields.ownerU <> curO or self.fields.nameU <> upper(pNameU) then cycle.
+      hit += 1
+      if self.fields.dimOn then return 1.
+      if self.fields.isLike
+        td = self.FindTypeDef(self.fields.fieldTypeU)
+        if ~td then return 1.   ! like a variable: its DIM is not read here
+        get(self.types, td)
+        if errorcode() or self.types.dimmed then return 1.
+      end
+    end
+    if hit then return 0.
+    td = self.FindTypeDef(curO) ! not declared here: the parent it inherits from
+    if ~td then return 1.
+    get(self.types, td)
+    if errorcode() or ~self.types.parentU or self.types.parentU = vs:unknownType then return 1.
+    curO = self.types.parentU
+  end
+  return 1
 
 ! ------------------------------------------------------------------------------------
 ! Is x[i] ONE character, for a plain variable x? The variable's twin of FieldOneChar: 1 when the
@@ -3056,22 +4447,195 @@ bRow long
   if errorcode() or self.syms.declTok <> bestDecl then best = 0.
 
 ! ------------------------------------------------------------------------------------
+! Is a field row declared in scope pDeclScope out of reach of the use at pUseTok? A structure
+! declared in a routine, a procedure or a method is seen by the code inside that scope, and a
+! procedure's by the methods of a class it declares in its data; nothing else can name it.
+! 1 = the row cannot be what the name means at the use. 0 = it can, or it cannot be told: a
+! module row, a row read from an INCLUDE, a caller that did not say where it asks from, and
+! a method whose class belongs to a procedure that cannot be told - any procedure's row may
+! be the one it sees. Only the scopes table is read.
+! ------------------------------------------------------------------------------------
+VitSymbols.DeclFar Procedure(LONG pDeclScope, LONG pUseTok)
+us  long,auto
+  code
+  if pDeclScope < 1 or pUseTok < 1 then return 0.
+  get(self.scopes, pDeclScope)
+  if errorcode() then return 0.
+  if pUseTok >= self.scopes.startTok and pUseTok <= self.scopes.endTok then return 0. ! the use is inside the scope that declares it
+  us = self.ScopeContaining(pUseTok, vs:scMethod, vs:scMethod)
+  if ~us then return 1.
+  get(self.scopes, us)
+  if errorcode() then return 0.
+  if self.scopes.hostId < 0 or self.scopes.hostId = pDeclScope then return 0.         ! a method of a class that scope declares, or of one nothing places
+  return 1
+
+! ------------------------------------------------------------------------------------
+! Is fields row pRow passed over at the use at pUseTok? A row that says where it was declared
+! is asked of DeclFar. With the includes read, a structure of this file is in the table a
+! second time, in a row that carries no scope; such a row is passed over as well when, among
+! the rows of its field with its type, every one that carries a scope is out of reach and
+! there are no more rows without a scope than with one - so no included file declares the
+! field, and the row is the second reading of a structure the use cannot see. 0 when the
+! caller did not say where it asks from. The fields buffer is left on pRow.
+! ------------------------------------------------------------------------------------
+VitSymbols.FieldFar Procedure(LONG pRow, LONG pUseTok)
+z     long,auto
+nExp  long,auto
+nRaw  long,auto
+nFar  long,auto
+oU    string(vs:maxName),auto
+nU    string(vs:maxName),auto
+tU    string(vs:maxName),auto
+lk    byte,auto
+  code
+  if pUseTok < 1 then return 0.
+  get(self.fields, pRow)
+  if errorcode() then return 0.
+  if self.fields.fromRaw then return self.DeclFar(self.fields.declScope, pUseTok).
+  if ~self.regSorted then return 0.                  ! the rows of one field are together only once the table is sorted
+  oU = self.fields.ownerU
+  nU = self.fields.nameU
+  tU = self.fields.fieldTypeU
+  lk = self.fields.isLike
+  nExp = 0
+  nRaw = 0
+  nFar = 0
+  z = pRow
+  loop while z > 1                                   ! back to the first row of the field
+    get(self.fields, z - 1)
+    if errorcode() or self.fields.ownerU <> oU or self.fields.nameU <> nU then break.
+    z -= 1
+  end
+  loop
+    get(self.fields, z)
+    if errorcode() or self.fields.ownerU <> oU or self.fields.nameU <> nU then break.
+    if self.fields.fieldTypeU = tU and self.fields.isLike = lk
+      if ~self.fields.fromRaw
+        nExp += 1
+      else
+        nRaw += 1
+        if self.DeclFar(self.fields.declScope, pUseTok) then nFar += 1.
+      end
+    end
+    z += 1
+  end
+  get(self.fields, pRow)
+  if nFar and nFar = nRaw and nExp <= nRaw then return 1.
+  return 0
+
+! ------------------------------------------------------------------------------------
 ! the innermost scope of kind pKind1 or pKind2 that holds pTokPos; 0 = none. Scopes of
 ! one kind never overlap, so the first hit is the answer.
+!
+! ONLY THREE ROWS CAN HOLD pTokPos, so only they are tested, in row order. Build adds the
+! module's row first and then one row for each procedure, method, main CODE and routine as
+! its walk meets it, so the rows stand in rising order of startTok. SetScopeEnds ends a
+! routine one token before the next row starts, and a procedure, method or main CODE one
+! token before the next of those three starts. So with L the last row that starts at or
+! before pTokPos: a row after L starts after pTokPos; a routine before L ended before L
+! started; and a procedure, method or main CODE before the last of them at or before L
+! ended before that one started. What is left is row 1, that last procedure row, and L.
+! The queue buffer is left where a walk from row 1 leaves it: on the answer, or on the last
+! row when there is none.
+!
+! L and the procedure row depend on pTokPos and on where the rows start, not on the kinds asked
+! for, and one token is often asked about several times running - its routine, its procedure,
+! its module. So ScopeSpot finds the two rows and they are kept with the token (scmTok, scmLo,
+! scmP) until another token is asked about or a row is added or the rows are freed (scmOn = 0).
+! The three rows are read again at every call, so the buffer is left as said above.
 ! ------------------------------------------------------------------------------------
 VitSymbols.ScopeContaining Procedure(LONG pTokPos, BYTE pKind1, BYTE pKind2)
 s  long,auto
+n  long,auto
+lo long,auto
+p  long,auto
+k  long,auto
   code
-  ! scopes of one kind never overlap, so the first hit is the scope
-  loop s = 1 to records(self.scopes)
+  n = records(self.scopes)
+  if ~n then return 0.
+  if ~self.scmOn or self.scmTok <> pTokPos then self.ScopeSpot(pTokPos, n).
+  lo = self.scmLo
+  p  = self.scmP
+  loop k = 1 to 3
+    case k
+    of 1
+      s = 1
+    of 2
+      s = p
+      if s < 2 then cycle.
+    of 3
+      s = lo
+      if s < 2 or s = p then cycle.
+    end
     get(self.scopes, s)
     if self.scopes.kind <> pKind1 and self.scopes.kind <> pKind2
       if self.scopes.kind <> vs:scMain then cycle.
-      if pKind1 <> vs:scProc and pKind2 <> vs:scProc then cycle. ! the main CODE is a procedure scope to a pass that asks for one (ruled 13 Sep 2026)
+      if pKind1 <> vs:scProc and pKind2 <> vs:scProc then cycle. ! the main CODE is a procedure scope to a pass that asks for one
     end
     if pTokPos >= self.scopes.startTok and pTokPos <= self.scopes.endTok
       return self.scopes.scopeId
     end
+  end
+  get(self.scopes, n)
+  return 0
+
+! ------------------------------------------------------------------------------------
+! ScopeContaining's search, for the token pTokPos among the pN rows of scopes: scmLo is the last
+! row that starts at or before the token, or 1, and scmP the last procedure, method or main CODE
+! row at or before that one, or 0. Kept until the token asked about changes or the rows do.
+! ------------------------------------------------------------------------------------
+VitSymbols.ScopeSpot Procedure(LONG pTokPos, LONG pN)
+s  long,auto
+lo long,auto
+hi long,auto
+p  long,auto
+  code
+  lo = 1
+  hi = pN
+  loop while lo < hi                                                 ! lo = the last row that starts at or before pTokPos, or 1
+    s = int((lo + hi + 1) / 2)
+    get(self.scopes, s)
+    if self.scopes.startTok <= pTokPos
+      lo = s
+    else
+      hi = s - 1
+    end
+  end
+  p = 0                                                              ! the last procedure, method or main CODE at or before row lo
+  loop s = lo to 2 by -1
+    get(self.scopes, s)
+    case self.scopes.kind
+    of vs:scProc orof vs:scMethod orof vs:scMain
+      p = s
+      break
+    end
+  end
+  self.scmTok = pTokPos
+  self.scmLo  = lo
+  self.scmP   = p
+  self.scmOn  = 1
+
+! ------------------------------------------------------------------------------------
+! The class pTypeU and the classes it is derived from, into pKin: each in upper case with a blank on both sides,
+! as far as this table holds their CLASS lines. StringTheory itself is left out. 2 = the way up ends at StringTheory,
+! 1 = at a class with no parent, 0 = pTypeU is no class held here, or a parent on the way is not held.
+! ------------------------------------------------------------------------------------
+VitSymbols.KinOf Procedure(STRING pTypeU, StringTheory pKin)
+c   STRING(vs:maxName),AUTO
+td  long,auto
+d   long,auto
+  code
+  c = upper(pTypeU)
+  pKin.setValue(' ')
+  loop d = 1 to 16
+    if c = 'STRINGTHEORY' then return 2.
+    td = self.FindTypeDef(c)
+    if ~td then return 0.
+    get(self.types, td)
+    if errorcode() or self.types.kind <> vs:tkClass then return 0.
+    pKin.append(clip(c) & ' ')
+    c = self.types.parentU
+    if ~c then return 1.
   end
   return 0
 
@@ -3079,30 +4643,16 @@ s  long,auto
 ! Is pTypeU a class derived from StringTheory - through classes whose headers this table holds -
 ! none of which declares a method StringTheory has? A prototype of the same name is an override,
 ! an overload included. A class whose parent's header is not held is not one: that parent could
-! be any class (ruled 1 Nov 2026). 1 = it only adds methods of its own.
+! be any class. 1 = it only adds methods of its own.
 ! ------------------------------------------------------------------------------------
 VitSymbols.PureStKin Procedure(STRING pTypeU)
-c   STRING(vs:maxName),AUTO
-td  long,auto
-d   long,auto
 m   long,auto
 kin StringTheory
   code
   if self.stMeth &= NULL then return 0.
-  c = upper(pTypeU)
-  kin.setValue(' ')
-  loop d = 1 to 16                                         ! first the parents, by key: almost every class
-    if c = 'STRINGTHEORY' then break.                      !   asked about is not derived from StringTheory
-    td = self.FindTypeDef(c)
-    if ~td then return 0.
-    get(self.types, td)
-    if errorcode() or self.types.kind <> vs:tkClass then return 0.
-    kin.append(clip(c) & ' ')
-    c = self.types.parentU
-    if ~c then return 0.
-  end
-  if c <> 'STRINGTHEORY' or d = 1 then return 0.
-  loop m = 1 to records(self.methods)                      ! then the prototypes of the classes on the way
+  ! first the parents, by key: almost every class asked about is not derived from StringTheory
+  if self.KinOf(pTypeU, kin) <> 2 or kin._DataEnd < 2 then return 0.
+  loop m = 1 to records(self.methods) ! then the prototypes of the classes on the way
     get(self.methods, m)
     if errorcode() then return 0.
     if kin.findChars(' ' & clip(self.methods.ownerU) & ' ') and self.stMeth.findChars(' ' & clip(self.methods.nameU) & ' ') then return 0.
@@ -3124,10 +4674,10 @@ VitSymbols.FindSym Procedure(STRING pNameU, LONG pScopeId)
 ! FindSym, and one more answer: for the main CODE of a PROGRAM (a vs:scMain scope), a name
 ! declared at program level is the main code's own when no procedure, method or routine
 ! outside the main code so much as mentions it - a routine of the main code is part of it.
-! Ruled 13 Sep 2026: the line and value passes treat the main CODE as a procedure, and a
+! The line and value passes treat the main CODE as a procedure, and a
 ! program-level object they would drop, rename or trim must be checked across every
 ! procedure first, because it lives for the whole program.
-! Ruled 29 Oct 2026: the program's other source files can read program-level data too, and
+! The program's other source files can read program-level data too, and
 ! this table reads only this file. So no name is the main code's own when the file INCLUDEs
 ! anything or has a MODULE - a MAP section, or a CLASS whose methods are in another file -
 ! nor one declared EXTERNAL, DLL or EXPORT, or a field of a structure that is.
@@ -3197,6 +4747,8 @@ d     long,auto
 ! visMode for one call: 1, a question of TYPE alone (LookupIn), answers the block's row when the
 ! declaration a build without the block reads has the same type - every build sees that type;
 ! 2 (FirstInstanceOf) reads past the blocks, for a caller that asks its own block question.
+! And the same holds for a declaration above a SECTION line and a use below it: the lines of a
+! section are also part of each file that INCLUDEs it, where that name may be declared otherwise.
 !
 ! vs:visSym with pRow a syms row, vs:visHidden with pRow a hidden row, vs:visUnknown, or
 ! vs:visNone when nothing on the ladder declares it - an undeclared name.
@@ -3268,6 +4820,9 @@ bh  byte,auto
   ans = vs:visUnknown
   if wall then exit.
   if rs and rh then exit.
+  if self.nSect
+    if self.SectBetween(choose(~rs, self.hidden.declTok, self.syms.declTok), pTok) then exit.
+  end
   if rs
     if ~self.SymRunAgrees(rs) then exit.
     if bs
@@ -3324,6 +4879,149 @@ iL  byte,auto
   if self.syms.typeU <> tU or self.syms.isRef <> iR then exit.
   pRow = pend
   ans = vs:visSym
+
+! ------------------------------------------------------------------------------------
+! 1 = a SECTION line stands below the declaration at pDeclTok and above the use at pTok.
+! ------------------------------------------------------------------------------------
+VitSymbols.SectBetween Procedure(LONG pDeclTok, LONG pTok)
+k  long,auto
+  code
+  loop k = 1 to records(self.sects)
+    get(self.sects, k)
+    if errorcode() then break.
+    if self.sects.kwTok > pDeclTok and self.sects.kwTok < pTok then return 1.
+  end
+  return 0
+
+! ------------------------------------------------------------------------------------
+! Is the name at pTokPos one this table holds and cannot place - vs:visUnknown, asked the way
+! LookupIn asks? Lookup answers such a name with vs:unknownType, as it answers a declaration
+! whose type it could not read, and the two are not alike: the second is data whatever its
+! type is, the first may not be data at all. A declaration inside a COMPILE or OMIT block that
+! does not hold the use is missing from some build, and one found past a data section that
+! INCLUDEs a file may be hidden by a name that file declares. In both the name the compiler
+! binds may be a procedure, which Clarion calls by its label alone. A parameter whose type is a
+! procedure prototype IS a procedure, and answers 1 as well (Build's ProcParamMark). A proof
+! that a name reads data asks this once Lookup has answered vs:unknownType.
+! ------------------------------------------------------------------------------------
+VitSymbols.Unplaced Procedure(STRING pName, LONG pTokPos)
+row  long
+  code
+  self.EnsureFresh()
+  self.visMode = 1
+  case self.Visible(upper(clip(pName)), pTokPos, row)
+  of vs:visUnknown
+    return 1
+  of vs:visSym
+    get(self.syms, row)
+    if ~errorcode() and self.syms.isProc then return 1.
+  end
+  return 0
+
+! ------------------------------------------------------------------------------------
+! Is the word one of Clarion's own data types, or StringTheory, the class this tool is written
+! for? Such a word is never the name of a procedure type.
+! ------------------------------------------------------------------------------------
+VitSymbols.PlainTypeWord Procedure(STRING pU)
+  code
+  case pU
+  of   'BYTE'   orof 'SHORT'       orof 'USHORT'  orof 'LONG'         orof 'ULONG'   orof 'SIGNED'   orof 'UNSIGNED' orof 'BOOL'   |
+  orof 'SREAL'  orof 'REAL'        orof 'BFLOAT4' orof 'BFLOAT8'      orof 'DECIMAL' orof 'PDECIMAL'                               |
+  orof 'STRING' orof 'CSTRING'     orof 'PSTRING' orof 'ASTRING'      orof 'BSTRING' orof 'DATE'     orof 'TIME'     orof 'ANY'    |
+  orof 'FILE'   orof 'VIEW'        orof 'KEY'     orof 'INDEX'        orof 'QUEUE'   orof 'GROUP'    orof 'BLOB'     orof 'REPORT' |
+  orof 'WINDOW' orof 'APPLICATION' orof 'VARIANT' orof 'STRINGTHEORY'
+    return 1
+  end
+  return 0
+
+! ------------------------------------------------------------------------------------
+! The words of the prototype line that starts at token pIx of the stream pTk, upper-cased and
+! one space apart, with no continuation bar - what ProtoSig writes for this file's own stream,
+! for a stream the caller names: a method's prototype is a token of the include-expanded
+! stream when the includes are read.
+! ------------------------------------------------------------------------------------
+VitSymbols.StreamSig Procedure(VitTokenize pTk, LONG pIx, StringTheory pOut)
+p   long,auto
+  code
+  pOut.free()
+  if pIx < 1 then return.
+  loop p = pIx to pIx + 400
+    get(pTk.tokens, p)
+    if errorcode() then break.
+    if pTk.tokens.tok &= NULL then cycle.
+    if pTk.tokens.tok[1] = '<10>' then break.
+    if pTk.tokens.tok <> '|' then pOut.append(upper(pTk.tokens.tok) & ' ').
+  end
+
+! ------------------------------------------------------------------------------------
+! The type word of parameter pN in the words of one prototype line: `WALK ( STRING , IDXFN ) ,
+! LONG` answers STRING for 1 and IDXFN for 2. Blank when the line has no such parameter, or
+! the parameter begins with no word a type could be. pAdr = 1 when the parameter is passed by
+! address or is a reference: such a parameter is never a procedure passed in. A comma or a
+! bracket inside a default value's quotes is text.
+! ------------------------------------------------------------------------------------
+VitSymbols.SigParamWord Procedure(STRING pSig, LONG pN, *BYTE pAdr)
+i    long,auto
+e    long,auto
+w    long,auto
+d    long,auto
+n    long,auto
+q    byte
+ch   string(1),auto
+  code
+  pAdr = 0
+  e = len(clip(pSig))
+  i = instring('(', pSig, 1, 1)
+  if ~i or i >= e then return ''.
+  d = 1
+  n = 1
+  loop
+    i += 1
+    if i > e then break.
+    ch = pSig[i]
+    if q
+      if ch = '''' then q = 0.
+      cycle
+    end
+    case val(ch)
+    of 39
+      q = 1
+    of 40 orof 91
+      d += 1
+    of 41 orof 93
+      d -= 1
+      if ~d then break.
+    of 44
+      if d = 1
+        if n = pN then break.
+        n += 1
+      end
+    else
+      if n <> pN or d <> 1 then cycle.
+      case val(ch)
+      of 32       orof 60        orof 62
+        cycle
+      of 42 orof 38
+        pAdr = 1
+        cycle
+      of 65 to 90 orof 97 to 122 orof 95
+        w = i
+        loop while i < e
+          case val(pSig[i + 1])
+          of 65 to 90 orof 97 to 122 orof 95 orof 48 to 57 orof 58
+            i += 1
+          else
+            break
+          end
+        end
+        if pSig[w : i] = 'CONST' then cycle.
+        return upper(pSig[w : i])
+      else
+        return ''
+      end
+    end
+  end
+  return ''
 
 ! ------------------------------------------------------------------------------------
 VitSymbols.FindHidden Procedure(STRING pNameU, LONG pScopeId)
@@ -3437,11 +5135,14 @@ tU   string(vs:maxName),auto
 ! row of that name would declare it twice and not compile. So is a row whose block holds pTok,
 ! since the use is in a build only with that block. The answer is that row, so what is read from
 ! it - its DIM, STATIC or THREAD - is the declaration's own. When every row is in a block pTok is
-! not in: -1 for two or more rows - the arms of a COMPILE and an OMIT, which Visible answers as
-! their agreed type - and 0 for one, whose block a build may leave out.
+! not in: -1 when two of them are the arms of a COMPILE and an OMIT (ArmsOpposed), which Visible
+! answers as their agreed type - and 0 for any others, whose blocks a build may leave out.
 ! ------------------------------------------------------------------------------------
 VitSymbols.SymRunCovers Procedure(LONG pRow, LONG pTok)
 k    long,auto
+a    long,auto
+b    long,auto
+kw   long,auto
 sc   long,auto
 nmU  string(vs:maxName),auto
   code
@@ -3463,9 +5164,54 @@ nmU  string(vs:maxName),auto
     if ~self.syms.blkTok then return k.
     if pTok > self.syms.blkTok and pTok < self.syms.blkEnd then return k.
   end
-  if k > pRow + 1 then return -1.
-  get(self.syms, pRow - 1)
-  if ~errorcode() and self.syms.scopeId = sc and self.syms.nameU = nmU then return -1.
+  ! the run is the rows a to b, each in a block of its own
+  b = k - 1
+  loop a = pRow - 1 to 1 by -1
+    get(self.syms, a)
+    if errorcode() or self.syms.scopeId <> sc or self.syms.nameU <> nmU then break.
+  end
+  loop a = a + 1 to b - 1
+    get(self.syms, a)
+    if errorcode() then break.
+    kw = self.syms.blkTok
+    loop k = a + 1 to b
+      get(self.syms, k)
+      if errorcode() then break.
+      if self.ArmsOpposed(kw, self.syms.blkTok, pTok) then return -1.
+    end
+  end
+  return 0
+
+! ------------------------------------------------------------------------------------
+! Are the blocks that the keywords at pKw1 and pKw2 open the two arms of one choice, in every build
+! that has the token pTok? One is a COMPILE, the other an OMIT, with the same expression after the
+! terminator, so a build compiles one and leaves the other out. Neither keyword may be in a block
+! that pTok is not in: a build may leave that one out, and both arms with it.
+! ------------------------------------------------------------------------------------
+VitSymbols.ArmsOpposed Procedure(LONG pKw1, LONG pKw2, LONG pTok)
+i    long,auto
+d    long
+w1   string(8),auto
+w2   string(8),auto
+  code
+  w1 = upper(self.TokText(pKw1))
+  w2 = upper(self.TokText(pKw2))
+  if ~(w1 = 'COMPILE' and w2 = 'OMIT' or w1 = 'OMIT' and w2 = 'COMPILE') then return 0.
+  if self.TokText(pKw1 + 1) <> '(' or self.TokText(pKw2 + 1) <> '(' then return 0.
+  if self.TokText(pKw1 + 3) <> ',' or self.TokText(pKw2 + 3) <> ',' then return 0.
+  loop i = 4 to 100 ! the expression, up to the bracket that closes the directive
+    if self.TokIsEOL(pKw1 + i) or self.TokIsEOL(pKw2 + i) then return 0.
+    if upper(self.TokText(pKw1 + i)) <> upper(self.TokText(pKw2 + i)) then return 0.
+    case self.TokText(pKw1 + i)
+    of '('
+      d += 1
+    of ')'
+      d -= 1
+      if d < 0
+        return choose(~self.BlockLeavesOut(pKw1, pTok) and ~self.BlockLeavesOut(pKw2, pTok))
+      end
+    end
+  end
   return 0
 
 ! ------------------------------------------------------------------------------------
@@ -3473,6 +5219,9 @@ nmU  string(vs:maxName),auto
 ! ------------------------------------------------------------------------------------
 VitSymbols.HiddenRunCovers Procedure(LONG pRow, LONG pTok)
 k    long,auto
+a    long,auto
+b    long,auto
+kw   long,auto
 sc   long,auto
 nmU  string(vs:maxName),auto
   code
@@ -3494,9 +5243,22 @@ nmU  string(vs:maxName),auto
     if ~self.hidden.blkTok then return k.
     if pTok > self.hidden.blkTok and pTok < self.hidden.blkEnd then return k.
   end
-  if k > pRow + 1 then return -1.
-  get(self.hidden, pRow - 1)
-  if ~errorcode() and self.hidden.scopeId = sc and self.hidden.nameU = nmU then return -1.
+  ! the run is the rows a to b, each in a block of its own
+  b = k - 1
+  loop a = pRow - 1 to 1 by -1
+    get(self.hidden, a)
+    if errorcode() or self.hidden.scopeId <> sc or self.hidden.nameU <> nmU then break.
+  end
+  loop a = a + 1 to b - 1
+    get(self.hidden, a)
+    if errorcode() then break.
+    kw = self.hidden.blkTok
+    loop k = a + 1 to b
+      get(self.hidden, k)
+      if errorcode() then break.
+      if self.ArmsOpposed(kw, self.hidden.blkTok, pTok) then return -1.
+    end
+  end
   return 0
 
 ! ------------------------------------------------------------------------------------
@@ -3513,6 +5275,10 @@ VitSymbols.AddHidden Procedure(STRING pNm, LONG pSc, STRING pTy, LONG pTok)
 ! ------------------------------------------------------------------------------------
 VitSymbols.AddScope Procedure(BYTE pKind, LONG pParent, LONG pStartTok, STRING pSelfClass)
   code
+  if pKind = vs:scProc or pKind = vs:scMethod
+    if instring(':', self.TokText(pStartTok), 1, 1) then self.nColonProc += 1.
+  end
+  self.scmOn = 0
   clear(self.scopes)
   self.scopes.scopeId   = records(self.scopes) + 1
   self.scopes.kind      = pKind
@@ -3530,6 +5296,9 @@ VitSymbols.AddSym Procedure(STRING pNameU, LONG pScope, STRING pTypeU, BYTE pIsR
   self.syms.nameU   = pNameU
   self.syms.scopeId = pScope
   self.syms.typeU   = pTypeU
+  if inlist(clip(pTypeU), 'STRING', 'CSTRING', 'PSTRING') and self.TokText(pDeclTok + 2) = '('
+    if inlist(upper(sub(self.TokText(pDeclTok + 3), 1, 2)), '@N', '@E', '@P') then self.syms.typeU = vs:unknownType. ! STRING(@N5) reads as a number in a test
+  end
   self.syms.isRef   = pIsRef
   self.syms.isLike  = pIsLike
   self.syms.declTok = pDeclTok
@@ -3552,8 +5321,13 @@ nameU   STRING(vs:maxName)
 isRefP  BYTE ! defensive only: '&' is not a legal parameter spelling (*TYPE is). A reference LOCAL is flagged by ExtractDeclType
 t       StringTheory
 isArr   BYTE
+byAdr   BYTE
+parN    LONG
+noType  BYTE
+optP    BYTE ! the parameter is omittable: <TYPE name>
   code
   depth = 1
+  parN = 1
   x = pOpenTok
   loop
     x += 1
@@ -3575,6 +5349,8 @@ isArr   BYTE
         typeU = ''
         nameU = ''
         isRefP = 0
+        byAdr = 0
+        parN += 1
       end
     of 42 orof 60 orof 62 orof 38 ! '*' orof '<<' orof '>' orof '&'
       ! by-ref / omittable / reference markers. The tokenizer MERGES '*'+TYPE into ONE
@@ -3592,6 +5368,8 @@ isArr   BYTE
       ! flag that carries the real weight is set on a DECLARATION, by ExtractDeclType -
       ! a reference LOCAL is legal and common, and that flag is what keeps a rewrite off
       ! a reference which can be NULL: a method on one is a crash the tool would cause.
+      if depth = 1 and (t.valuePtr[1] = '*' or t.valuePtr[1] = '&') then byAdr = 1.
+      if depth = 1 and t.valuePtr[1] = '<<' then optP = 1.
       if depth = 1 and ~typeU
         if t.valuePtr[1] = '&' then isRefP = 1.
         if t._DataEnd > 1 and self.IsLabelTok(t.valuePtr[2 : t._DataEnd])
@@ -3624,20 +5402,53 @@ isArr   BYTE
 ! ---- a parameter named SELF is the class instance of the older method form, and Build has
 !      already added it as SELF
 FlushParam routine
-  if typeU and ~nameU then nameU = typeU ; typeU = vs:unknownType.
+  if typeU and ~nameU then nameU = typeU ; typeU = vs:unknownType ; noType = 1.
+  ! an omittable object may be no object at all - a method called on it would crash
+  if optP and typeU and ~instring(' ' & clip(typeU) & ' ', ' BYTE SHORT USHORT LONG ULONG SIGNED UNSIGNED BOOL SREAL REAL BFLOAT4 BFLOAT8 DECIMAL PDECIMAL STRING CSTRING PSTRING ASTRING BSTRING DATE TIME ANY ', 1, |
+                                             1) then isRefP = 1.
   if typeU = vs:unknownType then do FlushUnknown.
   if typeU and nameU and nameU <> 'SELF'
     self.AddSym(nameU, pScope, typeU, isRefP, 0, x)
     if isArr then self.syms.dimHeld = 1 ; put(self.syms).
+    if ~byAdr and ~isRefP and ~isArr then do FlushMay.
   end
   isRefP = 0
   isArr = 0
+  byAdr = 0
+  noType = 0
+  optP = 0
+
+! ---- a parameter by value whose type word is none of Clarion's own: a class, a queue type, an
+!      equate - or the prototype of a procedure passed in. Which, Build settles when the whole
+!      file is read (ParamMayMark). The words of EQUATES.CLW that every program is compiled with
+!      are Clarion's own here, and a StringTheory is the class this tool is written for ----
+FlushMay routine
+  case typeU
+  of   'BYTE'   orof 'SHORT'       orof 'USHORT'  orof 'LONG'         orof 'ULONG'   orof 'SIGNED'   orof 'UNSIGNED' orof 'BOOL'   |
+  orof 'SREAL'  orof 'REAL'        orof 'BFLOAT4' orof 'BFLOAT8'      orof 'DECIMAL' orof 'PDECIMAL'                               |
+  orof 'STRING' orof 'CSTRING'     orof 'PSTRING' orof 'ASTRING'      orof 'BSTRING' orof 'DATE'     orof 'TIME'     orof 'ANY'    |
+  orof 'FILE'   orof 'VIEW'        orof 'KEY'     orof 'INDEX'        orof 'QUEUE'   orof 'GROUP'    orof 'BLOB'     orof 'REPORT' |
+  orof 'WINDOW' orof 'APPLICATION' orof 'VARIANT' orof 'STRINGTHEORY'
+    exit
+  end
+  self.syms.mayProc = 2
+  put(self.syms)
+  self.nParamCand += 1
 
 ! ---- a parameter with no type word - `? pVal`, or `pNum` whose type is left to the prototype
 !      (LRM PROCEDURE: the type is optional, the label is not) - is still a parameter, and it
 !      hides any outer name it shares. Filed as declared, with no known type ----
 FlushUnknown routine
-  if nameU <> 'SELF' and nameU <> vs:unknownType then self.AddHidden(nameU, pScope, vs:unknownType, x).
+  if nameU <> 'SELF' and nameU <> vs:unknownType
+    self.AddHidden(nameU, pScope, vs:unknownType, x)
+    ! no type word, and not by address: its prototype says what it is, when Build ends (BareParamMark)
+    if noType and ~byAdr and not self.hidden &= NULL
+      self.hidden.parN = parN
+      self.hidden.mayProc = 1
+      put(self.hidden)
+      self.nBareParam += 1
+    end
+  end
   typeU = ''
 
 ! ---- an array parameter, `*STRING[] pArr`: the brackets after the type say so, and a comma
@@ -3725,9 +5536,10 @@ VitSymbols.IsColOneLabel Procedure(LONG pIx)
   get(self.tk.tokens, pIx)
   if errorcode() then return false.
   if ~self.tk.tokens.firstOnLine then return false.
-  if ~self.tk.BufColOne() then return false. ! trivia in front that does not end at a line feed = not column 1
+  if ~self.tk.BufColOne() then return false.       ! trivia in front that does not end at a line feed = not column 1
   if self.tk.tokens.tok &= NULL then return false.
-  if ~self.IsLabelTok(clip(self.tk.tokens.tok)) then return false.
+  ! a '?' with a TAB after it is a label as well; with a blank after it, the debug mark (IsQLabel)
+  if ~self.IsLabelTok(clip(self.tk.tokens.tok)) and ~self.tk.IsQLabel(pIx) then return false.
   if ~self.TokIsEOL(pIx - 1) then return false.
   get(self.tk.tokens, pIx)
   return true

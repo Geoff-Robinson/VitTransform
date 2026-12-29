@@ -74,6 +74,7 @@ changeCount            LONG
 skipCount              LONG                                                   ! matches refused for an interior comment, on the LAST full pass - a site, not an attempt
 curMx                  LONG                                                   ! current captured-match row (BindText context)
 multiLine              BYTE                                                   ! set when a bound span crossed a '|' continuation
+genSaid                &StringTheory                                          ! --generated: '|rule:line|' for each match refused on a generated line, said once a file (owned)
 widthSkips             LONG                                                   ! matches applied FLAT, over maxWidth, as their continuations could not be kept; split later
 maxWidth               LONG                                                   ! allowed result-line width for continuation collapses; engine sets per file (0 = no limit)
 keepCont               BYTE                                                   ! render bound-span continuations VERBATIM (over-width fallback)
@@ -107,6 +108,7 @@ GroupScan              Procedure(LONG pRow),virtual                           ! 
 ApplyOne               Procedure(LONG pMx, StringTheory pLog),virtual         ! one captured match (rules buffer holds the rule)
 LeadIsCol1             Procedure(StringTheory pLead),LONG,virtual             ! 1 = this trivia puts its token in column 1 - none at all, or ending at a line feed
 ArmOfExecute           Procedure(LONG pTok),LONG,virtual                      ! the EXECUTE whose arm the statement at pTok is; 0 = none
+OnDebugLine            Procedure(LONG pTok),LONG,virtual                      ! 1 = the token is on a line that begins with the '?' debug mark
 BuildRep               Procedure(StringTheory pOut),virtual                   ! substituted + folded replacement text
 SubstText              Procedure(STRING pText, StringTheory pOut),virtual     ! metavars + fold()/trimr(), quote-aware
 BindText               Procedure(LONG pMvx, StringTheory pOut),virtual        ! rendered source span for a binding of curMx
